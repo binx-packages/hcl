@@ -426,7 +426,6 @@ fn node_from(v: Value) -> Node {
     Tuple(items) -> items_from(items)
     Listed(_, items) -> items_from(items)
     SetOf(_, items) -> items_from(items)
-    Unknown(_) -> tree.Literal(0, value.NOTHING)
     _ -> tree.Literal(0, v)
   }
 }

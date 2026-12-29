@@ -150,9 +150,7 @@ private fn plain(negative: Bool, digits: String, before: Int) -> String? {
 private fn rounded(negative: Bool, digits: String, point: Int) -> String? {
   let sign = negative ? "-" : ""
   let how = bignum.FloatSettings(precision: 512)
-  let near = bignum.parse_float_with("{sign}{digits}e{point - digits.len()}", how) catch _ {
-    return none
-  }
+  let near = bignum.parse_float_with("{sign}{digits}e{point - digits.len()}", how) catch _ { return none }
   short_text(near)
 }
 
@@ -242,9 +240,7 @@ fn multiply(a: String, b: String) -> String? {
   let product = x.digits.multiply(y.digits)
   let places = x.places + y.places
   if is_long(product) and places > 0 {
-    let long = in_bits(a).multiply(in_bits(b)) catch _ {
-      return none
-    }
+    let long = in_bits(a).multiply(in_bits(b)) catch _ { return none }
     return short_text(long)
   }
   pointed(product, places)
@@ -267,9 +263,7 @@ fn divide(a: String, b: String) -> String? {
     }
     none -> {}
   }
-  let found = in_bits(a).divide(in_bits(b)) catch _ {
-    return none
-  }
+  let found = in_bits(a).divide(in_bits(b)) catch _ { return none }
   short_text(found)
 }
 
@@ -283,9 +277,7 @@ fn remainder(a: String, b: String) -> String? {
   let places = x.places > y.places ? x.places : y.places
   let left = x.digits.multiply(ten_to(places - x.places))
   let right = y.digits.multiply(ten_to(places - y.places))
-  let rest = left.remainder(right) catch _ {
-    return none
-  }
+  let rest = left.remainder(right) catch _ { return none }
   pointed(rest, places)
 }
 

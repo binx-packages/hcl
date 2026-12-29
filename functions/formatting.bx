@@ -25,7 +25,7 @@ let MOST_WIDTH = 100_000
 private type Verb {
   raw: String = ""
   letter: Int = 0
-  place: Int = 0
+  place: Int
   zero: Bool = false
   sharp: Bool = false
   minus: Bool = false
@@ -70,7 +70,7 @@ fn format_list(a: Asked) -> Value! {
       }
     }
     let made = formatted(a.text(0), now, a) catch e {
-      return wrong(0, "{e.message}, for item {turn} of the list in argument {longest + 2}")
+      return count < 0 ? e : wrong(0, "{e.message}, for item {turn} of the list in argument {longest + 2}")
     }
     out.push(text_of(made))
   }
@@ -108,7 +108,8 @@ private fn formatted(s: String, given: List[Value], a: Asked) -> String! {
     next = verb.place + 1
     used = next > used ? next : used
     if verb.place >= given.len() {
-      return wrong(0, "`{verb.raw}` needs argument {verb.place + 2}, and there are {given.len() + 1}")
+      let least = verb.place + 1
+      return wrong(0, "`{verb.raw}` needs {least} {least == 1 ? "value" : "values"} after the text, and here {given.len() == 1 ? "is" : "are"} {given.len()}")
     }
     let made = shown(verb, given[verb.place])
     size += made.len()

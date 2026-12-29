@@ -387,8 +387,9 @@ private fn wants(to: Type) -> Error {
     SetType(of) -> "a set of {plural(of)} is required"
     MapType(of) -> "a map of {plural(of)} is required"
     TupleType(items) -> "a list of {items.len()} values is required"
-    ObjectType(_) -> "an object is required"
-    AnyType -> "a value is required"
+
+    // Every value fits `any`, so that never comes here.
+    ObjectType(_), AnyType -> "an object is required"
   }
   Invalid(text)
 }
@@ -415,11 +416,33 @@ private fn within(step: String, e: Error) -> Error {
 
 /*
   The value as one of type `to`. The failure says what was wanted, and where in the value:
-  `[2].port: a number is required`.
+  "in `[2].port`, a number is required".
 */
 fn converted(v: Value, to: Type) -> Value! {
+  made_into(v, to) catch e {
+    let at = path_of(e.message)
+    let path = at.starts_with(".") ? at.slice(1, at.len()) : at
+    return at == "" ? e : Invalid("in `{path}`, {e.message.slice(at.len() + 2, e.message.len())}")
+  }
+}
+
+// The same for something with a name: "`ports[2]`: a number is required".
+fn converted_as(name: String, v: Value, to: Type) -> Value! {
+  made_into(v, to) catch e {
+    let at = path_of(e.message)
+    return Invalid("`{name}{at}`: {at == "" ? e.message : e.message.slice(at.len() + 2, e.message.len())}")
+  }
+}
+
+// The `[2].port` of "[2].port: a number is required", or "" without one.
+private fn path_of(message: String) -> String {
+  message.starts_with(".") or message.starts_with("[") ? message.slice(0, message.find(": ") ?? 0) : ""
+}
+
+// The failure starts with the place, as `within` puts it there.
+private fn made_into(v: Value, to: Type) -> Value! {
   match v {
-    Marked(inside, marks) -> return converted(inside, to)?.marked(marks)
+    Marked(inside, marks) -> return made_into(inside, to)?.marked(marks)
     Null(of) -> {
       if not fits(of, to) {
         return wants(to)
@@ -505,7 +528,7 @@ private fn all_as(items: List[Value], from: Type, of: Type, alike: Bool) -> Item
   }
   var out: List[Value] = []
   for i in 0..items.len() {
-    let item = converted(items[i], of) catch e {
+    let item = made_into(items[i], of) catch e {
       return within("[{i}]", e)
     }
     out.push(item)
@@ -558,7 +581,7 @@ private fn one_type(items: List[Value], empty: Type) -> Items! {
         if same_type(types[i], t) {
           out.push(items[i])
         } else {
-          out.push(converted(items[i], t))
+          out.push(made_into(items[i], t))
         }
       }
       Items(t, out)
@@ -622,7 +645,7 @@ private fn to_tuple(v: Value, wanted: List[Type], to: Type) -> Value! {
   }
   var out: List[Value] = []
   for i in 0..items.len() {
-    let item = converted(items[i], wanted[i]) catch e {
+    let item = made_into(items[i], wanted[i]) catch e {
       return within("[{i}]", e)
     }
     out.push(item)
@@ -640,13 +663,13 @@ private fn to_object(v: Value, wanted: List[Field], to: Type) -> Value! {
   for w in wanted {
     let got = fields.get(w.name) ?? value.Null(value.AnyType)
     if not w.optional and not fields.has(w.name) {
-      return Invalid(".{w.name}: this is required")
+      return Invalid("the attribute `{w.name}` is required, and it isn't here")
     }
     if got.is_null() and w.optional {
-      out.put(w.name, converted(w.default, w.of))
+      out.put(w.name, made_into(w.default, w.of))
       continue
     }
-    let item = converted(got, w.of) catch e {
+    let item = made_into(got, w.of) catch e {
       return within(".{w.name}", e)
     }
     out.put(w.name, item)

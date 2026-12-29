@@ -114,7 +114,7 @@ fn run(name: Builtin, a: Asked) -> Value! {
     ToString -> become(a, value.TextType)
 
     // The evaluator does these itself: they are about how a value came to be.
-    Can, Convert, IsSensitive, NonSensitive, Sensitive, TemplateString, Try -> a.at(0)
+    Can, Convert, IsSensitive, NonSensitive, Sensitive, TemplateString, Try -> a.values[0]
   }
 }
 

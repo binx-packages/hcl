@@ -9,24 +9,17 @@ import values.numbers as exact
 import values.convert.{converted}
 import values.value.{Value, number_of, read_number}
 
-private fn plain(found: String?) -> Value! {
-  match found {
-    some(digits) -> number_of(digits)
-    none -> return Invalid("the answer is too large a number")
-  }
-}
-
 fn abs(a: Asked) -> Value {
   let digits = a.digits(0)
   number_of(digits.starts_with("-") ? exact.negative(digits) : digits)
 }
 
-fn ceil(a: Asked) -> Value! {
-  plain(exact.ceil(a.digits(0)))
+fn ceil(a: Asked) -> Value {
+  number_of(exact.ceil(a.digits(0)) ?? a.digits(0))
 }
 
-fn floor(a: Asked) -> Value! {
-  plain(exact.floor(a.digits(0)))
+fn floor(a: Asked) -> Value {
+  number_of(exact.floor(a.digits(0)) ?? a.digits(0))
 }
 
 // Without what comes after the point.

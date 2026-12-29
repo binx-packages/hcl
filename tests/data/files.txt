@@ -1597,3 +1597,104 @@ a = <<-EOT
 
 ====
 a=" $x\n  $y\n$\n"
+----
+a = 1 | 2
+====
+error: line 1, column 7: a value ends its line, and here follows `|`: OR is written `||`
+----
+a = b | c
+====
+error: line 1, column 7: a value ends its line, and here follows `|`: OR is written `||`
+----
+a = /* x
+====
+error: line 1, column 5: here goes a value, not a comment that is never closed: `*/` is missing
+----
+a = 1 /* x
+====
+error: line 1, column 7: a value ends its line, and here follows a comment that is never closed: `*/` is missing
+----
+/* x
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not a comment that is never closed: `*/` is missing
+----
+a /* x
+
+====
+error: line 1, column 1: after `a` comes `=` and a value, or `{` and a block, not a comment that is never closed: `*/` is missing
+----
+a = 1 /* x */ /* y
+====
+error: line 1, column 15: a value ends its line, and here follows a comment that is never closed: `*/` is missing
+----
+a = 1 /* x */
+b = 2
+====
+a=1;b=2
+----
+a = [
+  1, # one
+  2  // two
+]
+====
+a=[1,2]
+----
+a = {
+  x.y = 1
+}
+====
+a=error
+----
+a = {
+  for = 1
+}
+====
+error: line 2, column 7: here goes a name for each item, as in `for city in cities`, not `=`
+----
+a = (
+  1
+  +
+  2
+)
+====
+a=3
+----
+a = 1 # é
+====
+a=1
+----
+a = <<A
+é%{~ if true }x
+A
+
+====
+error: line 2, column 2: this `if` needs its `%{ endif }`
+----
+a = <<A
+  x
+  A  
+b = 1
+
+====
+a="  x\n";b=1
+----
+a = <<A 
+x
+A
+
+====
+error: line 1, column 8: a line ends after `<<A`: the text starts on the next one
+line 2, column 1: after `x` comes `=` and a value, or `{` and a block, not the end of the line
+line 3, column 1: after `A` comes `=` and a value, or `{` and a block, not the end of the line
+----
+a = <<-A
+	x
+	  y
+	A
+
+====
+a="x\n  y\n"
+----
+a = b::c(1)
+====
+a=error

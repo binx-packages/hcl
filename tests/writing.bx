@@ -86,6 +86,8 @@ fn all() -> List[Case]! {
     Case("the same as a template", hcl.encode_with({"t": "a\n\nb $\{c}\n"}, hcl.Writing(templates: true))),
     Case("a text with a letter that nobody sees", hcl.encode({"t": "a\u{0}\n", "u": "\u{200b}b\u{a0}c\n", "v": "\u{1f600}\u{e0001}é", "w": "\t\r\"\\\n$\{ %\{ $ %"})),
 
+    Case("blocks with only labels", hcl.encode_with({"cafe": [{"name": "a"}, {"name": "b"}]}, hcl.Writing(blocks: {"cafe": hcl.AsBlocks(["name"])}))),
+
     // Mistakes.
     Case("a number", hcl.encode(5)),
     Case("a bad name", hcl.encode({"a b": 1})),
@@ -102,6 +104,7 @@ fn all() -> List[Case]! {
 
     // As JSON.
     Case("to_json", hcl.to_json(MAIN)),
+    Case("to_json of what is below 0", hcl.to_json("a = -true\nb = -\"5\"\nc = -5\n")),
     Case("to_json of nothing", hcl.to_json("")),
     Case("to_json of a mistake", hcl.to_json("a = ")),
     Case("to_json with a name twice", hcl.to_json("a = 1\na \{\n}\n")),

@@ -1,6 +1,8 @@
 // Functions of a program and of a file, and what a scope allows.
 
 import answering
+import functions.asked.{Asked}
+import functions.{builtin, calling}
 import hcl
 
 fn said(text: String, scope: hcl.Scope) -> String {
@@ -19,6 +21,8 @@ fn test_a_function_of_the_program() {
   assert_eq(said("shout(\"allo\")", scope), "\"ALLO!\"")
   assert_eq(said("shout(5)", scope), "\"5!\"")
   assert_eq(said("shout(later)", scope), "unknown(string)")
+  assert_eq(said("shout(tolist([later])[*]...)", scope.standard()), "unknown(string)")
+  assert_eq(said("shout(many...)", scope.unknown("many", hcl.ListType(hcl.STRING))), "unknown(string)")
   assert_eq(said("shout()", scope), "line 1, column 1: `shout(text)` needs 1 argument, and got 0")
   assert_eq(said("shout(\"a\", \"b\")", scope), "line 1, column 1: `shout(text)` takes 1 argument, and got 2")
   assert_eq(said("shout([])", scope), "line 1, column 7: `shout` can't take this for `text`: a string is required")
@@ -114,4 +118,22 @@ fn test_functions_of_a_file_with_mistakes() -> ! {
   assert_eq(refused("function \"f\" \{\n params = [1, a, a]\n result = 1\n}\n"), "line 2, column 12: here goes the name of an argument, without quotes\nline 2, column 18: the argument `a` comes twice")
   assert_eq(refused("function \"f\" \{\n params = []\n variadic_param = 1\n result = 1\n}\n"), "line 3, column 19: here goes the name of an argument, without quotes")
   assert_eq(refused("function \{\n}\n"), "line 1, column 1: a block `function` needs its name: `function \"...\" \{`")
+}
+
+// ================================================================ all of them
+
+// Each function has a signature that a message can show, and a text of its own.
+fn test_every_function_has_a_signature() -> ! {
+  var seen: Map[String, Bool] = {}
+  for f in builtin.ALL {
+    let text = builtin.signature(f).text(f.text())
+    assert(text.starts_with(f.text() + "("), text)
+    assert(not seen.has(text), text)
+    seen[text] = true
+  }
+  assert_eq(seen.len(), hcl.Builtin.all().len())
+  assert_eq(builtin.signature("try").text("try"), "try(expressions...)")
+
+  // What the evaluator does itself is only the value here.
+  assert_eq(calling.run("sensitive", Asked([hcl.Whole(1)], 10))?.int(), 1)
 }

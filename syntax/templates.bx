@@ -34,7 +34,7 @@ private type Piece {
   at: Int
 
   // The words, or the value.
-  text: String = ""
+  text: String
   node: Node = tree.Literal(0, NOTHING)
   key: Bool = false
 

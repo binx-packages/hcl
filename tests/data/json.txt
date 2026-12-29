@@ -162,3 +162,96 @@ a="plain \" quote"
 {"a": "${"a"}"}
 ====
 error: line 1, column 11: here goes a comma or `}`, not `a`
+----
+{"a": "x
+====
+error: line 1, column 7: this text is never closed: a `"` is missing
+----
+{"a": 1.}
+====
+error: line 1, column 7: `1.` isn't a number of JSON
+----
+{"a": 1e+5}
+====
+a=100000
+----
+{"a": 1e}
+====
+error: line 1, column 7: `1e` isn't a number of JSON
+----
+{"a": 01}
+====
+error: line 1, column 7: `01` isn't a number of JSON
+----
+{"a": -}
+====
+error: line 1, column 7: `-` isn't a number of JSON
+----
+{"a": 1.5e-2}
+====
+a=0.015
+----
+{"a": "\u00e"}
+====
+error: line 1, column 8: after `\u` come 4 digits, 0 to 9 and A to F
+----
+{"a": "\ud83d\ude00"}
+====
+a="😀"
+----
+{"a": "\ud83dx"}
+====
+a="�x"
+----
+{"a": "\x"}
+====
+error: line 1, column 8: this backslash means nothing: a backslash itself is written `\\`
+----
+{"a": "b
+c"}
+====
+error: line 1, column 9: a line break in a text is written `\n`, and a tab `\t`
+----
+{"a": {"${later}": 1, "b": 2}}
+====
+a=unknown(any)
+----
+{"a": {"${city}": 1, "Montreal": 2}}
+====
+a=error
+----
+{"a": {"${[]}": 1}}
+====
+a=error
+----
+{"a": [1, 2,]}
+====
+error: line 1, column 13: a comma goes between two items: JSON has none after the last
+----
+{"a": tru}
+====
+error: line 1, column 7: here goes a value, not `t`: a text goes in double quotes
+----
+{"a" 1}
+====
+error: line 1, column 6: here goes the `:` after a name, not `1`
+----
+{"a": 1} x
+====
+error: line 1, column 10: the JSON ends before this: here is `x`
+----
+[{"a": 1}, {"b": 2}]
+====
+a=1;b=2
+----
+[{"a": 1}, 5]
+====
+error: line 1, column 12: here goes an object between `{` and `}`
+----
+5
+====
+error: line 1, column 1: here goes an object between `{` and `}`, or a list of them
+----
+
+====
+error: line 1, column 1: here goes a value, not the end of the text

@@ -34,3 +34,7 @@ fn test_layouts() -> ! {
   check("layout", "layout.txt")?
   check("fmt", "fmt.txt")?
 }
+
+fn test_a_kind_that_there_is_not() {
+  assert_eq(answering.answer("nosuch", ""), "error: no such kind: nosuch")
+}

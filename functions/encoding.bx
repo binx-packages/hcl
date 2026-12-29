@@ -4,7 +4,6 @@
 */
 
 import base64
-import bignum
 import crypto
 import functions.asked.{Asked, wrong}
 import gzip
@@ -329,6 +328,11 @@ fn uuid_v5(a: Asked) -> Value! {
   value.Text("{s.slice(0, 8)}-{s.slice(8, 12)}-{s.slice(12, 16)}-{s.slice(16, 20)}-{s.slice(20, 32)}")
 }
 
+// The number of a digit of 16.
+private fn digit_of(c: Int) -> Int {
+  c <= 57 ? c - 48 : (c | 32) - 87
+}
+
 private fn from_hex(s: String) -> List[Byte]? {
   var out: List[Byte] = []
   for i in 0..s.len() {
@@ -337,10 +341,7 @@ private fn from_hex(s: String) -> List[Byte]? {
     }
   }
   for i in 0..s.len() / 2 {
-    let n = bignum.parse_base(s.slice(i * 2, i * 2 + 2), 16) catch _ {
-      return none
-    }
-    out.push(n.text().to_int() ?? 0)
+    out.push(digit_of(s.byte(i * 2)) * 16 + digit_of(s.byte(i * 2 + 1)))
   }
   out
 }

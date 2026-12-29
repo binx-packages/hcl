@@ -1,5 +1,6 @@
 // Filling the types of a program.
 
+import decoding.fill
 import hcl
 
 type Address {
@@ -259,4 +260,146 @@ fn test_values_with_marks_and_sets() -> ! {
   let p: Priced = hcl.decode_with("prices = sensitive(\{ latte = \"5.25\" })\nlines = toset([\{ item = \"latte\", cents = 5 }])\n", hcl.scope().standard())
   assert_eq((p.prices["latte"] ?? 0.0), 5.25)
   assert_eq(p.lines, [Line("latte", 5)])
+}
+
+// ================================================================ more ways to write a value
+
+enum Way {
+  Walk = "walk"
+  Metro = "metro"
+}
+
+type Trip {
+  way: Way = "walk"
+  stops: List[Address] = []
+}
+
+type Loose {
+  room: Hall = Hall()
+}
+
+type Hall {
+  name: String = ""
+  size: Int = 0
+}
+
+type Tree {
+  main: Hall = Hall()
+  branch: List[Branch] = []
+  room: Map[String, Hall] = {}
+}
+
+type Branch {
+  name: String
+  size: Int = 0
+  branch: List[Branch] = []
+}
+
+type Chain {
+  next: List[Chain] = []
+}
+
+private fn trip(text: String) -> String {
+  let t: Trip! = hcl.decode_with(text, hcl.scope().standard())
+  message(t)
+}
+
+private fn loose(text: String) -> Loose! {
+  hcl.decode(text)
+}
+
+fn test_maps_and_lists_that_functions_make() -> ! {
+  let scope = hcl.scope().standard()
+  let p: Priced = hcl.decode_with("prices = tomap(\{ latte = 5.25 })\nlines = tolist([\{ item = \"latte\", cents = 5 }])\n", scope)
+  assert_eq((p.prices["latte"] ?? 0.0), 5.25)
+  assert_eq(p.lines, [Line("latte", 5)])
+  let bad: Priced! = hcl.decode_with("prices = tomap(\{ tea = \"none\" })\n", scope)
+  assert_eq(message(bad), "line 1, column 10: `prices.tea` must be a number, and this is the string \"none\"")
+  let marked: Priced! = hcl.decode_with("lines = sensitive([\{ item = \"latte\", cents = 5, sugar = true }])\n", scope)
+  assert_eq(message(marked), "line 1, column 9: there's no `sugar` in `lines`: there is cents, item")
+}
+
+fn test_more_mistakes() -> ! {
+  assert_eq(city(""), "line 1, column 1: `city` is required, and it isn't here")
+  assert_eq(city("city = \"Laval\"\ntags = ([\"a\", []])\n"), "line 2, column 15: `tags[1]` must be a string, and this is a list")
+  assert_eq(city("city = \"Laval\"\ntags = [\"a\", null]\n"), "line 2, column 14: `tags[1]` is null, and here goes a value")
+  assert_eq(city("city = \"Laval\"\ncafe \"x\" \{\n address = 5\n}\n"), "line 3, column 12: `address` must be an object or a block, and this is 5")
+  assert_eq(city("city = \"Laval\"\ncafe \"x\" \{\n address = \{ street = \"a\", floor = 2 }\n}\n"), "line 3, column 36: there's no `floor` in `address`: there is number, street")
+  assert_eq(trip("way = \"metro\"\n"), "no failure")
+  assert_eq(trip("way = \"boat\"\n"), "line 1, column 7: `way` must be one of walk, metro, and this is the string \"boat\"")
+
+  // Every field is said, and of many only the first ones.
+  var many = "city = \"Laval\"\n"
+  for i in 0..30 {
+    many += "x{i} = nosuch\n"
+  }
+  let said = city(many)
+  assert(said.contains("line 2, column 6: "), said)
+  assert(said.ends_with("and 10 more"), said)
+
+  // A name in the block goes before its label.
+  let c: City = hcl.decode("city = \"Laval\"\ncafe \"x\" \{\n name = \"y\"\n}\n")
+  assert_eq(c.cafe[0].name, "y")
+
+  let numbers: List[Int]! = hcl.decode("a = 1\n")
+  assert_eq(message(numbers), "line 1, column 1: a file fills a type with fields, or a Map, and here the JSON must be a list")
+}
+
+// A type whose fields can all be missing says nothing about a label by itself.
+fn test_labels_that_a_type_has_no_map_for() -> ! {
+  assert_eq(loose("room \"big\" \{\n size = 5\n}\n"), Loose(Hall("big", 5)))
+  assert_eq(message(loose("room \"big\" \{\n}\nroom \"small\" \{\n}\n")), "line 3, column 1: a block `room` can come only once")
+  assert_eq(message(loose("room \"big\" \"old\" \{\n}\nroom \"small\" \"old\" \{\n}\n")), "line 3, column 1: a block `room` can come only once")
+  let deep: City = hcl.decode_body_with(hcl.parse("city = \"x\"\nother \{\n more \"a\" \{\n }\n}\n"), hcl.scope(), hcl.Filling(allow_unknown: true))
+  assert_eq(deep.city, "x")
+  let plain: City = hcl.decode_body_with(hcl.parse("city = \"x\"\nother \{\n more \{\n }\n}\n"), hcl.scope(), hcl.Filling(allow_unknown: true))
+  assert_eq(plain.city, "x")
+}
+
+// Each block in a block that fills a List is mended one after the other.
+fn test_blocks_in_blocks() -> ! {
+  let nested = fn(count: Int) => "next \{\n".repeat(count) + "}\n".repeat(count)
+  let c: Chain = hcl.decode(nested(90))
+  assert_eq(c.next[0].next[0].next.len(), 1)
+  let deep: Chain! = hcl.decode(nested(150))
+  assert_eq(message(deep), "line 1, column 1: this body is nested too deep for a type: `json.decode` goes 200 levels deep")
+  // Labels too, and a block of its own beside the one that holds itself.
+  let tree: Tree = hcl.decode("main \{\n size = 7\n}\nbranch \"a\" \{\n branch \"b\" \{\n  size = 5\n  branch \"c\" \{\n   branch \"d\" \{\n   }\n  }\n }\n}\nroom \"x\" \{\n size = 1\n}\n")
+  assert_eq(tree.main.size, 7)
+  assert_eq(tree.branch[0].branch[0].branch[0].branch[0].name, "d")
+  assert_eq(tree.branch[0].branch[0].size, 5)
+  assert_eq(tree.branch[0].branch[0].name, "b")
+  assert_eq((tree.room["x"] ?? Hall()).size, 1)
+  let wrong: Tree! = hcl.decode("branch \"a\" \{\n branch \"b\" \{\n  size = \"many\"\n }\n}\n")
+  assert_eq(message(wrong), "line 1, column 1: something in here doesn't fit its type, and what it is can't be said: look for a number that is too large, and at blocks in blocks of their own kind")
+  let short: Chain! = fill.fill_within(hcl.parse(nested(5)), hcl.scope(), hcl.Filling(), 2)
+  assert_eq(message(short), "this body doesn't fit the type, even with 2 changes")
+}
+
+fn test_a_json_file_with_mistakes() -> ! {
+  let read = fn(text: String) -> String {
+    let body = hcl.parse_with(text, hcl.Reading(syntax: "json")) catch e {
+      return e.message
+    }
+    let c: City! = hcl.decode_body(body, hcl.scope())
+    message(c)
+  }
+  assert_eq(read("\{\"city\": \"x\", \"cafe\": 5}"), "line 1, column 23: `cafe` must be a list, and this is 5")
+  assert_eq(read("\{\"city\": \"x\", \"cafe\": \{\"a\": \{\"seats\": 1, \"$\{nosuch}\": 2}}}"), "line 1, column 42: in this text, line 1, column 3: there are no variables here, so `nosuch` means nothing: a text goes in quotes")
+}
+
+type Sizes {
+  whole: Int = 0
+  exact: Decimal = 0
+  list: List[Int] = []
+}
+
+fn test_numbers_that_do_not_fit() {
+  let sizes = fn(text: String) -> String {
+    let s: Sizes! = hcl.decode(text)
+    message(s)
+  }
+  assert_eq(sizes("whole = 99999999999999999999\n"), "line 1, column 9: `whole` is too big, and this is 99999999999999999999")
+  assert_eq(sizes("list = [1e300]\n"), "line 1, column 9: `list[0]` is too big, and this is a number with 301 digits")
+  assert_eq(sizes("exact = 1e300\n"), "line 1, column 1: something in here doesn't fit its type, and what it is can't be said: look for a number that is too large, and at blocks in blocks of their own kind")
 }

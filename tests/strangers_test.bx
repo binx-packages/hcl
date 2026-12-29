@@ -3,6 +3,7 @@
   much memory.
 */
 
+import answering
 import functions.builtin
 import hcl
 import process
@@ -204,4 +205,71 @@ fn test_the_limits_can_change() -> ! {
   assert_eq(said(hcl.parse_with("a = [1]\n", hcl.Reading(depth: 2))), "")
   assert_eq(said(hcl.parse_with("a = [[1]]\n", hcl.Reading(depth: 2))), "line 1, column 7: this is nested more than 2 levels deep (the setting `depth`)")
   assert_eq(said(hcl.parse_with("a = 1\n", hcl.Reading(size: 5))), "line 1, column 1: this text has 6 bytes, more than 5 (the setting `size`)")
+}
+
+/*
+  An expression can run out of work at any step: then it says so, with a place, and never
+  gives a wrong answer.
+*/
+fn test_every_step_counts() -> ! {
+  let scope = answering.scope()
+  let texts = [
+    "[for x in [1, 2, 3] : [x, x]]",
+    "\{for x in [1, 2, 3] : x => [x, x] if x > 1}",
+    "\"a$\{join(\"\", [\"aaaaaaaaaaaaaaaaaaaaaaaaaa\", \"b\"])}%\{ if open }$\{join(\"\", [\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"])}%\{ endif }\"",
+    "\"%\{ for x in [1, 2, 3] }$\{upper(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")}%\{ endfor }\"",
+    "open ? [[1, 2], [3, 4]] : [[5, 6], [7, 8]]",
+    "open ? list : [\"e\", \"f\", \"g\", \"h\", \"i\", \"j\", \"k\", \"l\"]",
+    "later == \"a\" ? list : tolist([\"e\"])",
+    "later == \"a\" ? tolist([\"e\"]) : list",
+    "cafes == [1, 2, 3, 4, 5]",
+    "[1, 2, 3, 4, 5] == cafes",
+    "cafes[*].name",
+    "tolist([\"a\", \"b\"])[*]",
+    "flatten([[1, 2, 3], [[4, 5], [6, 7]]])",
+    "try(cafes, 1)",
+    "try(nosuch, cafes)",
+    "can(cafes)",
+    "convert(cafes, any)",
+    "merge(map, \{c = \"z\"})",
+    "range(10)",
+    "length(cafes)",
+    "contains(cafes, 5)",
+    "sort([\"c\", \"b\", \"a\"])",
+    "sum([1, 2, 3])",
+    "setunion(set, [\"c\"])",
+    "templatestring(\"$$\{a}$$\{a}\", \{a = cafes[0].name})",
+    "upper(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")",
+    "regexall(\"a\", \"aaaaaaaaaaaaaaaaaaaaa\")",
+    "twice(cafes)",
+    "open ? cafes : cafes",
+    "try(range(50), 1)",
+    "can(range(50))",
+    "false && length(range(9)) == 9",
+  ]
+  let twice = hcl.function("twice", fn(given) => hcl.Tuple([given.value(0), given.value(0)])).takes("value", hcl.ANY)
+  for text in texts {
+    let right = answering.shown(hcl.evaluate(text, scope.function(twice)))
+    var refused = 0
+    for steps in 1..200 {
+      match hcl.evaluate(text, scope.function(twice).limit(steps)) {
+        ok(v) -> assert_eq(answering.shown(v), right)
+        err(e) -> {
+          assert(e.message.starts_with("line 1, column "), e.message)
+          assert(e.message.contains("`limit` on the scope"), e.message)
+          assert(steps == refused + 1, "{text}: {steps} steps are too few, and fewer were enough")
+          refused += 1
+        }
+      }
+    }
+    assert(refused > 0 and refused < 199, "{text}: {refused}")
+  }
+}
+
+fn test_the_size_and_the_depth_can_change() {
+  let small = hcl.Reading(size: 10, depth: 3)
+  assert_eq(said(hcl.parse_expression_with("1 + 2 + 3 + 4", small)), "line 1, column 1: this text has 13 bytes, more than 10 (the setting `size`)")
+  assert_eq(said(hcl.parse_expression_with("[[[[1]]]]", small)), "line 1, column 4: this is nested more than 3 levels deep (the setting `depth`)")
+  assert_eq(said(hcl.parse_template_with("Hello Montreal", small)), "line 1, column 1: this text has 14 bytes, more than 10 (the setting `size`)")
+  assert_eq(said(hcl.parse_template_with("Hello", small)), "")
 }

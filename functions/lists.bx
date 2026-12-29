@@ -3,11 +3,11 @@
 */
 
 import evaluating.evaluator.{compared_with}
-import functions.asked.{Asked, wrong}
+import functions.asked.{Asked, too_much, wrong}
 import text
 import values.convert.{converted, unify}
 import values.numbers
-import values.value.{Fields, Gathering, NOTHING, Type, Value, distinct, equal, number_of, order, same_type}
+import values.value.{Fields, Gathering, NOTHING, Type, Value, distinct, equal, item_type, number_of, order, same_type}
 
 // ================================================================ making a list
 
@@ -57,11 +57,7 @@ fn contains(a: Asked) -> Value! {
 }
 
 fn set_has(a: Asked) -> Value {
-  let of = match a.values[0] {
-    SetOf(of, _) -> of
-    _ -> value.AnyType
-  }
-  let wanted = converted(a.values[1], of) catch _ {
+  let wanted = converted(a.values[1], item_type(a.values[0])) catch _ {
     return value.Bool(false)
   }
   for item in a.items(0) {
@@ -283,10 +279,7 @@ fn slice(a: Asked) -> Value! {
 fn chunk_list(a: Asked) -> Value! {
   let items = a.list(0)
   let size = a.whole(1, 0, 1_000_000_000_000)
-  let of = match a.values[0] {
-    Listed(of, _) -> of
-    _ -> value.AnyType
-  }
+  let of = item_type(a.values[0])
   var out: List[Value] = []
   var from = 0
   let step = size == 0 ? items.len() : size
@@ -339,7 +332,7 @@ private type Flat {
   var fn add(self, items: List[Value]) -> ! {
     self.most -= items.len() + 1
     if self.most < 0 {
-      return Invalid("the answer would be too large (`limit` on the scope)")
+      return too_much("the answer would be too large")
     }
     for item in items {
       match item {

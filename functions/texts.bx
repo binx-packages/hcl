@@ -3,7 +3,7 @@
   however it's stored.
 */
 
-import functions.asked.{Asked, wrong}
+import functions.asked.{Asked, too_much, wrong}
 import regex
 import text
 import values.value.{Gathering, Value, text_of}
@@ -239,7 +239,7 @@ private fn compiled(a: Asked, i: Int, pattern: String) -> regex.Regex! {
 // Finding one is quick. Finding all can take a look at the rest of the text for each.
 private fn searching(a: Asked, size: Int) -> ! {
   if size * (1 + size / 2000) > a.most {
-    return Invalid("this text is too long to look for all that a pattern finds ({size} bytes, `limit` on the scope)")
+    return too_much("this text of {size} bytes is too long to look for all that a pattern finds")
   }
 }
 

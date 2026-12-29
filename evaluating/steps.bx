@@ -85,6 +85,9 @@ private fn name_in(key: Value) -> String! {
   name.text() ?? ""
 }
 
+// More items than any list has: for one whose count isn't known.
+let MANY = 9_000_000_000_000_000_000
+
 private fn place_in(key: Value, count: Int) -> Int! {
   let number = converted(key, value.NumberType) catch _ {
     return Invalid("the items of a list have numbers, from 0, and this is {key.kind().described()}")
@@ -118,8 +121,18 @@ private fn unknown_item(v: Value) -> Value! {
 private fn item_of(kind: Type, key: Value) -> Value! {
   match kind {
     AnyType -> value.Unknown(kind)
-    ListType(of) -> value.Unknown(of)
-    MapType(of) -> value.Unknown(of)
+    ListType(of) -> {
+      if key.is_known() {
+        let _ = place_in(key, MANY)
+      }
+      value.Unknown(of)
+    }
+    MapType(of) -> {
+      if key.is_known() {
+        let _ = name_in(key)
+      }
+      value.Unknown(of)
+    }
     TupleType(items) -> {
       if not key.is_known() {
         return value.Unknown(value.AnyType)

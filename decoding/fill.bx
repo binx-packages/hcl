@@ -317,6 +317,9 @@ private type Fixer {
   changed: Bool = false
   report: Report = Report()
 
+  // Whether all blocks were put in lists, to try: see `as_lists`.
+  listed: Bool = false
+
   // Where in the paths the name of the attribute starts that is looked at.
   start: Int = 0
 
@@ -352,6 +355,9 @@ private type Fixer {
       some(why) -> {
         if why == A_LIST and e.shown != AsList {
           out.shown = AsList
+          self.changed = true
+        } else if self.listed and e.shown == AsList and e.blocks.len() == 1 {
+          out.shown = e.blocks[0].labels.len() > 0 ? ByLabel : AsObject
           self.changed = true
         } else if e.shown == AsList and why != A_LIST and e.blocks.len() > 1 {
           self.report.add_error(e.blocks[1].refuse("a block `{e.blocks[1].kind}` can come only once"))
@@ -465,8 +471,14 @@ private type Fixer {
         value.Object(made)
       }
       Marked(inside, _) -> self.value(e, inside, node, path)
-      Tuple(_), Listed(_, _), SetOf(_, _) -> {
+
+      // Only a value with parts has a way into it, so this is a list or a set.
+      _ -> {
         var items = v.items()
+        for name in self.missing[path] ?? [] {
+          let i = name.to_int() ?? 0
+          self.report.add(e.source, Fault(piece_of(item_node(node, i)), "`{self.shown("{path}.{i}")}` is null, and here goes a value"))
+        }
         for i in 0..items.len() {
           let here = "{path}.{i}"
           if self.ways.has(here) {
@@ -476,7 +488,6 @@ private type Fixer {
         }
         value.Tuple(items)
       }
-      _ -> v
     }
   }
 
@@ -512,7 +523,6 @@ private fn wanted(why: String) -> String {
   match why {
     "must be text" -> "must be a string"
     "must have fields of its own" -> "must be an object or a block"
-    "required" -> "is required"
     _ -> why
   }
 }
@@ -520,8 +530,8 @@ private fn wanted(why: String) -> String {
 private fn found(v: Value) -> String {
   match v {
     Text(s) -> s.len() > 40 or s.contains("\n") ? "a string" : "the string {to_json(v)}"
-    Whole(_), Number(_), Bool(_) -> to_json(v)
-    Null(_) -> "null"
+    Number(digits) -> digits.len() > 40 ? "a number with {digits.len()} digits" : digits
+    Whole(_), Bool(_) -> to_json(v)
     _ -> v.kind().described()
   }
 }
@@ -543,9 +553,6 @@ private fn other_form(v: Value, why: String, from_json: Bool, labels: List[Strin
     _ -> return none
   }
   let made = converted(v, to) catch _ {
-    return none
-  }
-  if made.is_null() {
     return none
   }
   value.same_type(made.kind(), v.kind()) ? none : made
@@ -657,9 +664,6 @@ private type Names {
   var fn entries(self, all: List[Entry], got: Value) -> List[Entry] {
     var out = all
     let names = got.keys()
-    if names.len() == 0 and got.is_null() {
-      return out
-    }
     for i in 0..all.len() {
       let e = all[i]
       match got.get(e.name) {
@@ -749,11 +753,8 @@ private type Names {
   private var fn value(self, e: Entry, v: Value, node: Node, kept: Value) {
     match v {
       Object(fields) -> {
-        if kept.keys().len() == 0 and not is_object(kept) {
-          return
-        }
         let nodes = field_nodes(node)
-        for i in 0..fields.len() {
+        for i in 0..is_object(kept) ? fields.len() : 0 {
           let below = nodes[fields.names[i]] ?? node
           match kept.get(fields.names[i]) {
             some(inside) -> self.value(e, fields.values[i], below, inside)
@@ -793,16 +794,21 @@ private fn is_object(v: Value) -> Bool {
 // ================================================================ filling
 
 // How often the text can change before it's given up: each turn mends one level.
-let MOST_TURNS = 100
+let MOST_TURNS = 300
 
 fn fill[T](body: Body, scope: Scope, how: Filling) -> T! {
+  fill_within(body, scope, how, MOST_TURNS)
+}
+
+fn fill_within[T](body: Body, scope: Scope, how: Filling, turns: Int) -> T! {
   var reader = Reader(scope, how)
   var all = reader.read(body)
   if not reader.report.is_empty() {
     return reader.report.failure()
   }
 
-  for _ in 0..MOST_TURNS {
+  var listed = false
+  for _ in 0..turns {
     var writer = Writer(how)
     writer.entries(all, none)
     let got: T! = json.decode(writer.parts.join(""))
@@ -823,17 +829,45 @@ fn fill[T](body: Body, scope: Scope, how: Filling) -> T! {
       }
       err(e) -> {
         var fixing = fixer(e, how, body)
+        fixing.listed = listed
         all = fixing.entries(all, "", none)
         if not fixing.report.is_empty() {
           return fixing.report.failure()
         }
         if not fixing.changed {
-          return e
+          // What is written here is right, so only its depth can be wrong.
+          if e.message.starts_with("the text isn't valid JSON") {
+            return body.refuse("this body is nested too deep for a type: `json.decode` goes 200 levels deep")
+          }
+
+          // In a type that holds itself, `json.decode` doesn't say where it went wrong. Its
+          // blocks are nearly always in a List, and one block alone doesn't show that.
+          if not e.message.starts_with("the JSON holds a value") {
+            return body.refuse("a file fills a type with fields, or a Map, and here {e.message}")
+          }
+          if listed {
+            return body.refuse("something in here doesn't fit its type, and what it is can't be said: look for a number that is too large, and at blocks in blocks of their own kind")
+          }
+          all = as_lists(all)
+          listed = true
         }
       }
     }
   }
-  return Invalid("this body doesn't fit the type")
+  return Invalid("this body doesn't fit the type, even with {turns} changes")
+}
+
+// Every block in the list of its kind.
+private fn as_lists(all: List[Entry]) -> List[Entry] {
+  var out = all
+  for i in 0..out.len() {
+    out[i].shown = AsList
+    for k in 0..out[i].insides.len() {
+      let inside = as_lists(all[i].insides[k])
+      out[i].insides[k] = inside
+    }
+  }
+  out
 }
 
 private fn has_labels(all: List[Entry]) -> Bool {

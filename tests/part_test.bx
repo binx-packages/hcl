@@ -1,0 +1,206 @@
+// What a path of a document leads to, and the changes that need more than a line to say.
+
+import hcl
+import syntax.{json_text, tree}
+import writing.tokens
+import writing.write
+
+let FILE = """
+# The cafés.
+# On the island.
+city  = "Montreal" # the island
+seats = 24
+price = 5.25
+open  = true
+later = var.later
+tags  = ["old", ("port")]
+both  = \{ "a b" = 1, (city) = 2, c = 3 } // three
+
+/* The first one. */
+cafe "plateau" \{ /* closed */
+  seats = 24
+}
+
+/*
+  Two lines
+  of words.
+*/
+cafe "laval" "old one" \{
+}
+"""
+
+fn said[T](got: T!) -> String {
+  match got {
+    ok(_) -> "no failure"
+    err(e) -> e.message
+  }
+}
+
+fn test_a_value() -> ! {
+  let d = hcl.open(FILE)
+  let city = d.at("city")
+  assert(city.exists())
+  assert(not city.is_block())
+  assert_eq(city.text(), "Montreal")
+  assert_eq(city.int(), none)
+  assert_eq(city.hcl(), "\"Montreal\"")
+  assert_eq(city.comment(), "the island")
+  assert_eq(city.comment_above(), "The cafés.\nOn the island.")
+  match city.block() {
+    some(_) -> assert(false)
+    none -> {}
+  }
+  match city.span() {
+    some(span) -> assert_eq(span.text(), "line 3, column 1")
+    none -> assert(false)
+  }
+  assert_eq(d.at("seats").int(), 24)
+  assert_eq(d.at("price").float(), 5.25)
+  assert_eq(d.at("open").bool(), true)
+  assert_eq(d.at("open").text(), none)
+  assert_eq(d.at("tags[0]").text(), "old")
+  assert_eq(d.at("tags[1]").text(), "port")
+  assert_eq(d.at("both.c").int(), 3)
+  assert_eq(d.at("both[\"a b\"]").int(), 1)
+  assert_eq(d.at("both").comment(), "three")
+  assert_eq(hcl.open("a = (\{ b = 5 })\n")?.at("a.b").int(), 5)
+
+  // It needs a variable, so its value isn't there, but its expression is.
+  assert_eq(d.at("later").text(), none)
+  match d.at("later").expression() {
+    some(e) -> assert_eq(e.evaluate(hcl.scope().set("var", {"later": 5}))?.int(), 5)
+    none -> assert(false)
+  }
+}
+
+fn test_a_block() -> ! {
+  let d = hcl.open(FILE)
+  let cafe = d.at("cafe.plateau")
+  assert(cafe.is_block())
+  assert_eq(cafe.text(), none)
+  assert_eq(cafe.int(), none)
+  assert_eq(cafe.float(), none)
+  assert_eq(cafe.bool(), none)
+  assert_eq(cafe.hcl(), "cafe \"plateau\" \{ /* closed */\n  seats = 24\n}")
+  assert_eq(cafe.comment(), "closed")
+  assert_eq(cafe.comment_above(), "The first one.")
+  match cafe.block() {
+    some(b) -> {
+      assert_eq(b.labels, ["plateau"])
+      assert_eq(b.body.attributes()?.len(), 1)
+    }
+    none -> assert(false)
+  }
+  let laval = d.at("cafe.laval[\"old one\"]")
+  assert(laval.exists())
+  assert_eq(laval.comment_above(), "Two lines\nof words.")
+  assert_eq(d.body().blocks()?.len(), 2)
+}
+
+fn test_what_is_not_there() -> ! {
+  let d = hcl.open(FILE)
+  for path in ["cafe", "nosuch", "cafe.nosuch", "cafe.laval", "cafe[7]", "tags[5]", "tags.a", "city.a", "a[", ""] {
+    let part = d.at(path)
+    assert(not part.exists(), path)
+    assert(not part.is_block(), path)
+    assert_eq(part.text(), none)
+    assert_eq(part.hcl(), "")
+    assert_eq(part.comment(), "")
+    assert_eq(part.comment_above(), "")
+    match part.span() {
+      some(_) -> assert(false, path)
+      none -> {}
+    }
+    match part.block() {
+      some(_) -> assert(false, path)
+      none -> {}
+    }
+  }
+}
+
+fn test_paths_with_mistakes() -> ! {
+  let d = hcl.open(FILE)
+  let no = fn(path: String) => said(d.remove(path))
+  assert_eq(no("tags[x]"), "in the path `tags[x]`, between `[` and `]` goes a number, or a name in quotes")
+  assert_eq(no("tags[0]."), "the path `tags[0].` ends with a `.`")
+  assert_eq(no("tags."), "the path `tags.` ends with a `.`")
+  assert_eq(no("\"tags\"x"), "in the path `\"tags\"x`, after a name in quotes goes a `.` or a `[`")
+  assert_eq(no("tags[\"x"), "in the path `tags[\"x`, a `[` has no `]`")
+  assert_eq(no("\"tags"), "in the path `\"tags`, a `\"` is never closed")
+  assert_eq(no("tags[\"x\""), "in the path `tags[\"x\"`, a `[` has no `]`")
+  assert_eq(no("cafe.laval.nosuch"), "there's no `cafe.laval.nosuch` in this file: there is city, seats, price, open, later, tags, both, cafe.plateau, cafe.laval[\"old one\"]")
+  assert_eq(said(d.remove("\"city\"")), "no failure")
+}
+
+// ================================================================ changes
+
+fn test_the_first_attribute() -> ! {
+  assert_eq(hcl.open("")?.set("city", "Laval")?.text(), "city = \"Laval\"\n")
+  assert_eq(hcl.open("cafe \{\n}\n")?.set("city", "Laval")?.text(), "city = \"Laval\"\n\ncafe \{\n}\n")
+  assert_eq(hcl.open("# A file.\n\n# One.\ncafe \{\n}\n")?.set("city", "Laval")?.text(), "# A file.\n\ncity = \"Laval\"\n\n# One.\ncafe \{\n}\n")
+  assert_eq(hcl.open("cafe \{\n  bar \{\n  }\n}\n")?.set("cafe.a", 1)?.text(), "cafe \{\n  a = 1\n\n  bar \{\n  }\n}\n")
+}
+
+fn test_changes_that_are_refused() -> ! {
+  let d = hcl.open(FILE)
+  assert_eq(said(d.set_value("city", hcl.Unknown(hcl.STRING))), "an unknown value can't be written")
+  assert_eq(said(d.set("cafe.plateau", 1)), "`cafe.plateau` is a block: set what is in it, or use `add_block`")
+  assert_eq(said(d.push("cafe.plateau", 1)), "`cafe.plateau` is a block, not a list")
+  assert_eq(said(d.set("tags.a", 1)), "a list has no names: use a number, as in `[0]`, or `push`")
+  assert_eq(said(d.set_comment("tags[0]", "x")), "`tags[0]` shares its line with something else: use `set_comment_above`")
+  assert_eq(said(d.set_comment_above("tags[0]", "x")), "`tags[0]` shares its line with something else")
+  assert_eq(said(d.remove("city.x")), "there's no `city.x` in this file")
+  assert_eq(said(d.set("both[\"a b\"].x", 1)), "`both[\"a b\"]` has no parts, so `both[\"a b\"].x` can't be set")
+  assert_eq(said(d.remove("both.d")), "there's no `both.d` in this file: there is a b, c")
+  assert_eq(said(d.remove("cafe.lava")), "there's no `cafe.lava` in this file: there is city, seats, price, open, later, tags, both, cafe.plateau, cafe.laval[\"old one\"]")
+  assert_eq(said(hcl.open_with("\{}", hcl.Reading(syntax: "json"))), "a JSON file can't be changed with `open`: it's for HCL's own syntax")
+}
+
+// Every kind of value of this package can be written.
+fn test_values_of_the_package() -> ! {
+  let d = hcl.open("a = 1\n")
+  let text = hcl.STRING
+  let a = hcl.Text("x")
+  let fields = hcl.Fields(["k"], [a])
+  assert_eq(d.set_value("a", hcl.Listed(text, [a]))?.text(), "a = [\"x\"]\n")
+  assert_eq(d.set_value("a", hcl.SetOf(text, [a]))?.text(), "a = [\"x\"]\n")
+  assert_eq(d.set_value("a", hcl.Tuple([a, hcl.Bool(true), hcl.Whole(5)]))?.text(), "a = [\"x\", true, 5]\n")
+  assert_eq(d.set_value("a", hcl.Object(fields))?.text(), "a = \{\n  k = \"x\"\n}\n")
+  assert_eq(d.set_value("a", hcl.Mapped(text, fields))?.text(), "a = \{\n  k = \"x\"\n}\n")
+  assert_eq(d.set_value("a", hcl.Object(hcl.Fields()))?.text(), "a = \{}\n")
+  assert_eq(d.set_value("a", a.marked(["sensitive"]))?.text(), "a = \"x\"\n")
+}
+
+fn test_comments() -> ! {
+  let d = hcl.open(FILE)
+  assert_eq(d.set_comment("seats", "")?.text(), FILE)
+  assert_eq(d.clear("")?.text(), "")
+  assert_eq(hcl.open("/* one */ a = 1\nb = 2\n")?.remove("a")?.text(), "/* one */ \nb = 2\n")
+
+  // A comment that starts behind something else isn't above a line.
+  let odd = "a = 1 /* one\n two */\nb = 2\n"
+  assert_eq(hcl.open(odd)?.at("b").comment_above(), "")
+  assert_eq(hcl.open(odd)?.at("a").comment(), "one\n two")
+  assert_eq(hcl.open("a = 1 /* one */\n")?.at("a").comment(), "one")
+  assert_eq(hcl.open("a = 1 /* one */ /* two */\n")?.at("a").comment(), "")
+}
+
+fn test_a_file_of_windows() -> ! {
+  let text = "\u{FEFF}city = \"Laval\"\r\n\r\ncafe \"a\" \{\r\n  seats = 1 # one\r\n}\r\n"
+  let d = hcl.open(text)
+  assert_eq(d.at("city").text(), "Laval")
+  assert_eq(d.at("cafe.a.seats").comment(), "one")
+  assert_eq(d.set("cafe.a.seats", 2)?.text(), text.replace("1 # one", "2 # one"))
+  assert(hcl.format(text)?.starts_with("\u{FEFF}city = \"Laval\""))
+  assert_eq(hcl.parse("a = <<END\r\nx\r\nEND\r\nb = 1\r\n")?.attributes()?.len(), 2)
+  assert_eq(hcl.format("a=<<END\r\nx\r\nEND\r\nb=1\r\n"), "a = <<END\r\nx\r\nEND\r\nb = 1\r\n")
+  assert(hcl.valid("a = [\r\n  1, # one\r\n]\r\nb = \"x\" // two\r\n"))
+}
+
+// Steps that only the package itself takes.
+fn test_what_a_file_never_has() {
+  assert_eq(write.name_of(tree.Key(0, "a")), "")
+  assert_eq(write.label_in(tree.Key(0, "a"), "a"), none)
+  assert_eq(json_text.value_of(tree.Key(0, "a")).text(), none)
+  assert_eq(tokens.tokens("\"a").len(), 2)
+}

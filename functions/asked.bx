@@ -3,7 +3,7 @@
   already, and how much it may make.
 */
 
-import values.value.{NOTHING, Value}
+import values.value.{Value}
 
 type Asked {
   values: List[Value]
@@ -28,10 +28,6 @@ type Asked {
     self.values[i].items()
   }
 
-  fn at(self, i: Int) -> Value {
-    i < self.values.len() ? self.values[i] : NOTHING
-  }
-
   // A whole number between two others.
   fn whole(self, i: Int, least: Int, most: Int) -> Int! {
     match self.values[i].int() {
@@ -48,13 +44,13 @@ type Asked {
   // Fails before something is made that is too large.
   fn room(self, items: Int) -> ! {
     if items > self.most {
-      return Invalid("the answer would be too large (`limit` on the scope)")
+      return too_much("the answer would be too large")
     }
   }
 
   fn room_for_text(self, bytes: Int) -> ! {
     if bytes / 8 > self.most {
-      return Invalid("the answer would be too large (`limit` on the scope)")
+      return too_much("the answer would be too large")
     }
   }
 
@@ -67,6 +63,11 @@ type Asked {
       _ -> return wrong(i, "a list is required, and this is {self.values[i].kind().described()}")
     }
   }
+}
+
+// A failure of the limit, which `try` and `can` don't catch.
+fn too_much(message: String) -> Error {
+  Invalid("{message} (`limit` on the scope)", {"limit": "yes"})
 }
 
 // A failure about one argument, counted from 0.

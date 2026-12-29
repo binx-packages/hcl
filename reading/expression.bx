@@ -310,9 +310,9 @@ enum Step {
 */
 type Path {
   root: String
-  steps: List[Step] = []
-  private source: Source = Source("", "")
-  private piece: Int = 0
+  steps: List[Step]
+  private source: Source
+  private piece: Int
 
   fn span(self) -> Span {
     span_of(self.source, self.piece)
@@ -350,7 +350,6 @@ private type Finder {
     }
     match node {
       Json(at, text) -> self.json(at, text)
-      Unclear(_, _) -> {}
       _ -> {
         match node {
           Call(_, name, _, _) -> {

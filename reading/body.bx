@@ -315,11 +315,10 @@ type Body {
             }
             match schema.block_rule(p.name) {
               some(rule) -> {
-                let found = json_blocks(self, part, p, rule) catch e {
-                  report.add_error(e)
-                  continue
+                match json_blocks(self, part, p, rule) {
+                  ok(found) -> blocks.append(found)
+                  err(e) -> report.add_error(e)
                 }
-                blocks.append(found)
                 continue
               }
               none -> {}
@@ -447,7 +446,7 @@ type Body {
       none -> names = -1
     }
 
-    let asked = Schema().required("for_each").optional("iterator").optional("labels").block("content", [])
+    let asked = Schema().optional("for_each").optional("iterator").optional("labels").block("content", [])
     let inside = block.body.content(asked)
     let contents = inside.blocks
     if contents.len() != 1 {
@@ -459,7 +458,7 @@ type Body {
     }
     let each = match inside.attribute("for_each") {
       some(a) -> a.value
-      none -> return block.refuse("a `dynamic` block needs `for_each`")
+      none -> return block.refuse("a `dynamic` block needs `for_each`: a list, a set or a map, with one block for each")
     }
     let all = each.evaluate(self.scope)
     let given = all.unmarked()

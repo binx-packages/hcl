@@ -7,7 +7,7 @@ import text
 
 // A file: its name, for messages, and what is in it.
 type Source {
-  name: String = ""
+  name: String
   text: String
 }
 

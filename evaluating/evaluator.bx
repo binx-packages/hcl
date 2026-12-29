@@ -287,18 +287,13 @@ type Evaluator {
   }
 
   // What the `if` of a `for` says: whether the item stays.
-  private var fn keeps(self, keep: Node?) -> Kept! {
-    match keep {
-      none -> Kept(true)
-      some(node) -> {
-        let v = self.eval(node)
-        let answer = self.as_bool(v, "the `if` of a `for`", piece_of(node))
-        match answer {
-          Bool(on) -> Kept(on, true, v.marks())
-          Null(_) -> return refused(piece_of(node), "the `if` of a `for` is null here: it must be true or false")
-          _ -> Kept(false, false, v.marks())
-        }
-      }
+  private var fn keeps(self, node: Node) -> Kept! {
+    let v = self.eval(node)
+    let answer = self.as_bool(v, "the `if` of a `for`", piece_of(node))
+    match answer {
+      Bool(on) -> Kept(on, true, v.marks())
+      Null(_) -> return refused(piece_of(node), "the `if` of a `for` is null here: it must be true or false")
+      _ -> Kept(false, false, v.marks())
     }
   }
 
@@ -311,6 +306,7 @@ type Evaluator {
     var marks = turns.marks
     var known = true
     let filters = is_there(keep)
+    let test = keep ?? of
     let place = self.locals.len()
     self.locals.push(NOTHING)
     self.locals.push(NOTHING)
@@ -318,7 +314,7 @@ type Evaluator {
       self.locals[place] = turns.key(i)
       self.locals[place + 1] = turns.items[i]
       if filters {
-        let kept = self.keeps(keep)
+        let kept = self.keeps(test)
         marks = joined(marks, kept.marks)
         known = known and kept.known
         if not kept.yes {
@@ -342,6 +338,7 @@ type Evaluator {
     var marks = turns.marks
     var known = true
     let filters = is_there(keep)
+    let test = keep ?? of
     let place = self.locals.len()
     self.locals.push(NOTHING)
     self.locals.push(NOTHING)
@@ -349,7 +346,7 @@ type Evaluator {
       self.locals[place] = turns.key(i)
       self.locals[place + 1] = turns.items[i]
       if filters {
-        let kept = self.keeps(keep)
+        let kept = self.keeps(test)
         marks = joined(marks, kept.marks)
         known = known and kept.known
         if not kept.yes {
@@ -466,6 +463,7 @@ type Evaluator {
         let other = on ? no : yes
         let got = self.eval(taken)
         let left = self.attempt(other)
+        self.stop(piece_of(other))?
         self.measure_parts(got) catch e {
           return about(piece_of(taken), e)
         }
@@ -482,6 +480,7 @@ type Evaluator {
       _ -> {
         let first = self.attempt(yes)
         let second = self.attempt(no)
+        self.stop(piece_of(no))?
         self.measure_parts(first.value) catch e {
           return about(piece_of(yes), e)
         }
@@ -590,6 +589,7 @@ type Evaluator {
     let decides = how == tree.Or
     let first = self.attempt(left)
     let second = self.attempt(right)
+    self.stop(piece_of(right))?
     let a = self.side(first, how, left)
     let b = self.side(second, how, right)
     let marks = joined(first.value.marks(), second.value.marks())
@@ -935,6 +935,9 @@ type Evaluator {
     }
     let most = self.allowed.work > 0 ? self.left : 1_000_000_000
     let answer = run(builtin, Asked(all.values, most)) catch e {
+      if e.fields.has("limit") {
+        self.left = -1
+      }
       let i = (e.fields["argument"] ?? "").to_int() ?? -1
       return refused(i >= 0 and i < all.pieces.len() ? all.pieces[i] : piece, "`{name}`: {e.message}")
     }
@@ -955,7 +958,7 @@ type Evaluator {
     var problems: List[String] = []
     for node in given {
       let got = self.attempt(node)
-      self.stop()?
+      self.stop(piece)?
       match got.error {
         some(e) -> problems.push(e.message)
         none -> {
@@ -975,16 +978,16 @@ type Evaluator {
   }
 
   // Out of work isn't a mistake that `try` can catch.
-  private fn stop(self) -> ! {
+  private fn stop(self, piece: Int) -> ! {
     if self.left < 0 and self.allowed.work > 0 {
-      return Invalid("this takes more than {self.allowed.work} steps (`limit` on the scope)", {"piece": "0"})
+      return refused(piece, "this takes more than {self.allowed.work} steps (`limit` on the scope)")
     }
   }
 
   private var fn can(self, piece: Int, given: List[Node]) -> Value! {
     self.counted(piece, "can", signature("can"), given.len())?
     let got = self.attempt(given[0])
-    self.stop()?
+    self.stop(piece)?
     if got.failed() {
       return NO
     }
@@ -1113,7 +1116,7 @@ type Evaluator {
       return refused(piece, "`{own.name}`: {said}")
     }
     self.left = left.get()
-    self.stop()?
+    self.stop(piece)?
     self.measure_parts(answer) catch e {
       return about(piece, e)
     }
@@ -1163,8 +1166,8 @@ private type Turns {
 
 private type Kept {
   yes: Bool
-  known: Bool = true
-  marks: List[String] = []
+  known: Bool
+  marks: List[String]
 }
 
 private type Arguments {
@@ -1396,8 +1399,12 @@ fn compared_with(a: Value, b: Value, whole: Bool) -> Value {
     return NO
   }
 
-  // One known part that differs is enough.
-  if a.is_known() and b.is_known() and a.len() == b.len() {
+  // Another count, other names, or one known part that differs is enough. In a set, two
+  // items can turn out to be one.
+  if a.is_known() and b.is_known() and not is_set(a) {
+    if a.len() != b.len() or a.keys() != b.keys() {
+      return NO
+    }
     let mine = a.items()
     let others = b.items()
     for i in 0..mine.len() {
@@ -1412,6 +1419,13 @@ fn compared_with(a: Value, b: Value, whole: Bool) -> Value {
     }
   }
   value.Unknown(value.BoolType)
+}
+
+private fn is_set(v: Value) -> Bool {
+  match v {
+    SetOf(_, _) -> true
+    _ -> false
+  }
 }
 
 // Whether values of these types can be equal: `any` could turn out to be anything.

@@ -34,5 +34,21 @@ fn main() -> ! {
 }
 
 private fn write(kind: String, path: String) -> ! {
-  fs.write(path, answering.with_answers(kind, fs.read(path)))?
+  fs.write(path, with_answers(kind, fs.read(path)))?
+}
+
+// A file of cases with the answers of now.
+fn with_answers(kind: String, whole: String) -> String {
+  let lines = kind == "expressions"
+  var out: List[String] = []
+  for piece in whole.split(lines ? "\n" : "\n----\n") {
+    if piece == "" or piece.starts_with("## ") {
+      out.push(piece)
+      continue
+    }
+    let text = piece.split(lines ? " ⇒ " : "\n====\n")[0]
+    let said = answering.answer(kind, text)
+    out.push(lines ? "{text} ⇒ {said.replace("\n", " / ")}" : "{text}\n====\n{said}")
+  }
+  out.join(lines ? "\n" : "\n----\n")
 }

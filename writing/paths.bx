@@ -52,6 +52,9 @@ fn steps_of(path: String) -> List[PathStep]! {
     var end = i
     if c == 34 {
       end = quote_end(path, i)
+      if end > n {
+        return Invalid("in the path `{path}`, a `\"` is never closed")
+      }
       out.push(PathStep(unquoted(path.slice(i, end))))
     } else {
       while end < n and path.byte(end) != 46 and path.byte(end) != 91 {
@@ -75,7 +78,7 @@ fn steps_of(path: String) -> List[PathStep]! {
   out
 }
 
-// After the quote that closes the one at `from`.
+// After the quote that closes the one at `from`, or past the end when there's none.
 private fn quote_end(s: String, from: Int) -> Int {
   var i = from + 1
   while i < s.len() {
@@ -85,7 +88,7 @@ private fn quote_end(s: String, from: Int) -> Int {
     }
     i += c == 92 ? 2 : 1
   }
-  s.len()
+  s.len() + 1
 }
 
 private fn bracket_end(s: String, from: Int) -> Int {

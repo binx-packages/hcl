@@ -128,14 +128,20 @@ fn explain(text: String, e: Error) -> String {
 
 // Reads one expression: `max(seats, 20) + 1`.
 fn parse_expression(text: String) -> Expression! {
-  let how = Reading()
-  expression.read_expression(Source("", text), Limits(how.size, how.depth, 1))
+  parse_expression_with(text, Reading())
+}
+
+fn parse_expression_with(text: String, how: Reading) -> Expression! {
+  expression.read_expression(Source(how.file, text), limits_of(how))
 }
 
 // Reads a text as a template, without quotes around it: `Hello $\{name}`.
 fn parse_template(text: String) -> Expression! {
-  let how = Reading()
-  expression.read_template(Source("", text), Limits(how.size, how.depth, 1))
+  parse_template_with(text, Reading())
+}
+
+fn parse_template_with(text: String, how: Reading) -> Expression! {
+  expression.read_template(Source(how.file, text), limits_of(how))
 }
 
 // ================================================================ writing
@@ -233,7 +239,10 @@ fn evaluate(text: String, scope: Scope) -> Value! {
 fn render(template: String, scope: Scope) -> String! {
   let v = parse_template(template)?.evaluate(scope)
   let made = converted(v, value.TextType)
-  made.text() ?? ""
+  match made.text() {
+    some(text) -> text
+    none -> return Invalid(made.is_null() ? "this template gives null, not a text" : "what this template gives isn't known yet")
+  }
 }
 
 // What a file may use: nothing yet.

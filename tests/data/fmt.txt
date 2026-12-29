@@ -375,3 +375,60 @@ a = $
 
 ====
 error: line 1, column 5: here goes a value, not `$`
+----
+variable "a" {
+ type="foo"
+}
+
+====
+"variable \"a\" {\n  type = \"foo\"\n}\n"
+----
+variable "a" {
+ type="string"
+}
+
+====
+"variable \"a\" {\n  type = string\n}\n"
+----
+variable "a" {
+ type = list
+}
+
+====
+"variable \"a\" {\n  type = list(any)\n}\n"
+----
+variable "a" {
+ type = "set"
+}
+
+====
+"variable \"a\" {\n  type = \"set\"\n}\n"
+----
+variable "a" {
+ type = "map"
+}
+
+====
+"variable \"a\" {\n  type = map(string)\n}\n"
+----
+variable "a" {
+ type = "number"
+}
+
+====
+"variable \"a\" {\n  type = \"number\"\n}\n"
+----
+variable "a" {
+ type = (list)
+}
+
+====
+"variable \"a\" {\n  type = (list)\n}\n"
+----
+variable "a" {
+ type = list(
+ string)
+}
+
+====
+"variable \"a\" {\n  type = list(\n  string)\n}\n"

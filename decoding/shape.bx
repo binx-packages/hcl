@@ -16,8 +16,8 @@ import reading.body.{Attribute, Block, Body, Content}
 import reading.expression.{Path}
 import reading.schema.{Schema}
 import syntax.source.{Report}
-import values.convert.{converted}
-import values.value.{Field, Fields, Gathering, NOTHING, Type, Value, distinct}
+import values.convert.{converted, converted_as}
+import values.value.{Field, Fields, Gathering, NOTHING, Type, Value, distinct, item_type}
 
 // How the blocks of a kind become one value.
 enum Many {
@@ -298,8 +298,8 @@ private fn attribute(found: Attribute?, of: Type, other: Value, scope: Scope, ch
   match found {
     some(a) -> {
       let v = a.value.evaluate(scope)
-      let made = converted(v.is_null() ? other : v, of) catch e {
-        return a.value.refuse("`{a.name}`: {e.message}")
+      let made = converted_as(a.name, v.is_null() ? other : v, of) catch e {
+        return a.value.refuse(e.message)
       }
       change(made) catch e {
         return a.value.refuse("`{a.name}`: {e.message}")
@@ -342,10 +342,7 @@ private fn blocks(found: List[Block], around: Body, entry: Entry, rule: BlocksRu
     AsList -> one_kind(values, of, found, kind)
     AsSet -> {
       let list = one_kind(values, of, found, kind)
-      match list {
-        Listed(x, items) -> value.SetOf(x, distinct(items))
-        _ -> list
-      }
+      value.SetOf(item_type(list), distinct(list.items()))
     }
     AsTuple -> value.Tuple(values)
     AsMap -> by_label(found, values, 0, labels, of, true)

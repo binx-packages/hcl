@@ -148,5 +148,5 @@ fn test_a_type_with_defaults() -> ! {
   let type_of_cafe = hcl.parse_expression("object(\{name = string, seats = optional(number, 20), note = optional(string)})")?.type()
   let shape = hcl.shape().required("cafe", type_of_cafe)
   assert_eq(read("cafe = \{name = \"plateau\", other = 1}\n", shape), "\{\"cafe\":\{\"name\":\"plateau\",\"note\":null(string),\"seats\":20}}")
-  assert_eq(read("cafe = \{seats = 1}\n", shape), "line 1, column 8: `cafe`: .name: this is required")
+  assert_eq(read("cafe = \{seats = 1}\n", shape), "line 1, column 8: `cafe`: the attribute `name` is required, and it isn't here")
 }

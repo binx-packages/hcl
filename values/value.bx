@@ -716,6 +716,17 @@ private fn order_items(a: List[Value], b: List[Value]) -> Int {
   a.len() - b.len()
 }
 
+// The type that the items of a list, a set or a map have. `any` for what is written in
+// `[]` or `{}`, where each has its own.
+fn item_type(v: Value) -> Type {
+  match v {
+    Listed(of, _) -> of
+    SetOf(of, _) -> of
+    Mapped(of, _) -> of
+    _ -> AnyType
+  }
+}
+
 // The items of a set: sorted, each one once. Unknown ones all stay.
 fn distinct(items: List[Value]) -> List[Value] {
   var sorted = items

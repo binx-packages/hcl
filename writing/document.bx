@@ -148,7 +148,7 @@ type Part {
         lines.push(words)
       }
     }
-    lines.join("\n")
+    lines.join("\n").trim()
   }
 }
 
@@ -432,10 +432,8 @@ type Document {
 
   private fn new_pair(self, object: Node, name: String, node: Node) -> Document! {
     let key = key_text(name, false)
-    match object {
-      Pairs(at, _, items) -> self.new_part(at, items, items.len(), fn(base, room) => "{key} = {self.new_text(node, base, room)}")
-      _ -> Invalid("this has no names")
-    }
+    let parts = parts_of(object)
+    self.new_part(piece_of(object), parts, parts.len(), fn(base, room) => "{key} = {self.new_text(node, base, room)}")
   }
 
   // Adds an item to the end of a list. One that isn't there is made.

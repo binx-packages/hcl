@@ -238,6 +238,11 @@ u = "\u200bb\u00a0c\n"
 v = "😀\U000e0001é"
 w = "\t\r\"\\\n$${ %%{ $ %"
 
+## blocks with only labels
+cafe "a" {}
+
+cafe "b" {}
+
 ## a number
 error: a body has names: give one of your types, or a Map
 
@@ -309,6 +314,13 @@ error: `a b` can't be the name of an attribute: a name has letters, digits, `_` 
     }
   ],
   "only": {}
+}
+
+## to_json of what is below 0
+{
+  "a": "${-true}",
+  "b": "${-\"5\"}",
+  "c": -5
 }
 
 ## to_json of nothing

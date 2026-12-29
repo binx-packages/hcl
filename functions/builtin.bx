@@ -131,7 +131,6 @@ let TEXT = value.TextType
 let NUMBER = value.NumberType
 let BOOL = value.BoolType
 let TEXTS = value.ListType(value.TextType)
-let TEXT_SET = value.SetType(value.TextType)
 
 // What a function takes and gives.
 fn signature(name: Builtin) -> Signature {
