@@ -11,7 +11,7 @@
 import syntax.source.{from_of, to_of}
 import syntax.tree.{piece_of}
 import text
-import writing.tokens.{Kind, Token, opens, tokens}
+import writing.tokens.{Kind, Tokens, opens, tokens}
 
 type Layout {
   // How many spaces each level gets.
@@ -39,7 +39,10 @@ private type Formatter {
 
   // The text, and at its end what was added to it.
   text: String
-  all: List[Token]
+  all: Tokens
+
+  // The spaces at the very end of the file. They stay, as in Terraform.
+  tail: Int = 0
 
   // The spaces before each token.
   before: List[Int] = []
@@ -77,7 +80,7 @@ private type Formatter {
     let n = self.all.len()
     var end = first
     while end < n {
-      let kind = self.all[end].kind
+      let kind = self.all.kinds[end]
       end++
       if kind == tokens.NewLine or kind == tokens.LineComment and self.breaks(end - 1) {
         break
@@ -86,7 +89,7 @@ private type Formatter {
 
     var comment = end
     if end - first > 1 {
-      match self.all[end - 1].kind {
+      match self.all.kinds[end - 1] {
         LineComment, Comment -> comment = end - 1
         _ -> {}
       }
@@ -94,13 +97,13 @@ private type Formatter {
 
     // `= [` opens more than it closes: then the line has no second part.
     var assign = first + 1
-    while assign < comment and self.all[assign].kind != tokens.Set {
+    while assign < comment and self.all.kinds[assign] != tokens.Set {
       assign++
     }
     if assign < comment {
       var open = 0
       for i in assign..comment {
-        open += opens(self.all[i].kind)
+        open += opens(self.all.kinds[i])
       }
       if open != 0 {
         assign = comment
@@ -113,17 +116,17 @@ private type Formatter {
 
   // Whether a comment has the line break in it.
   private fn breaks(self, i: Int) -> Bool {
-    self.text.byte(self.all[i].to - 1) == 10
+    self.text.byte(self.all.to(i) - 1) == 10
   }
 
   private var fn indent(self, line: Line) {
     let first = line.first
-    if self.all[first].kind == tokens.NewLine {
+    if self.all.kinds[first] == tokens.NewLine {
       return
     }
     var open = 0
     for i in first..line.comment {
-      let kind = self.all[i].kind
+      let kind = self.all.kinds[i]
       open += opens(kind)
       if kind == tokens.OpenLong and i < line.assign {
         break
@@ -152,8 +155,8 @@ private type Formatter {
   private var fn spaces(self, first: Int, end: Int) {
     var before = tokens.Nothing
     for i in first..end - 1 {
-      let kind = self.all[i].kind
-      if self.apart(before, i, self.all[i + 1].kind) {
+      let kind = self.all.kinds[i]
+      if self.apart(before, i, self.all.kinds[i + 1]) {
         self.before[i + 1] = 1
       }
       before = kind
@@ -162,7 +165,7 @@ private type Formatter {
 
   // Whether a space goes after a token. The first rule that knows, says.
   private fn apart(self, before: Kind, i: Int, after: Kind) -> Bool {
-    let kind = self.all[i].kind
+    let kind = self.all.kinds[i]
     match after {
       NewLine, Dot, Comma, Dots, Letters, CloseQuote, CloseLong -> return false
       OpenParen, Colons -> {
@@ -221,8 +224,8 @@ private type Formatter {
   }
 
   private fn is_in(self, i: Int) -> Bool {
-    let t = self.all[i]
-    t.to - t.from == 2 and self.text.byte(t.from) == 105 and self.text.byte(t.from + 1) == 110
+    let from = self.all.from(i)
+    self.all.to(i) - from == 2 and self.text.byte(from) == 105 and self.text.byte(from + 1) == 110
   }
 
   // Puts the second parts below each other, or the comments: those of lines that follow
@@ -270,8 +273,7 @@ private type Formatter {
   private fn width(self, first: Int, end: Int) -> Int {
     var out = 0
     for i in first..end {
-      let t = self.all[i]
-      out += self.before[i] + letters(self.text, t.from, t.to)
+      out += self.before[i] + letters(self.text, self.all.from(i), self.all.to(i))
     }
     out
   }
@@ -281,14 +283,44 @@ private type Formatter {
     if self.text.starts_with("\u{FEFF}") {
       parts.push("\u{FEFF}")
     }
+
+    // What stands well already is copied in one piece: from..to.
+    var from = 0
+    var to = 0
     for i in 0..self.all.len() {
+      let start = self.all.from(i)
       let spaces = self.before[i]
+      if to > 0 and self.stands(to, start, spaces) {
+        to = self.all.to(i)
+        continue
+      }
+      if to > from {
+        parts.push(self.text.slice(from, to))
+      }
       if spaces > 0 {
         parts.push(spaces == 1 ? " " : " ".repeat(spaces))
       }
-      parts.push(self.text.slice(self.all[i].from, self.all[i].to))
+      from = start
+      to = self.all.to(i)
     }
+    if to > from {
+      parts.push(self.text.slice(from, to))
+    }
+    parts.push(" ".repeat(self.tail))
     parts.join("")
+  }
+
+  // Whether only this many spaces are between two places.
+  private fn stands(self, from: Int, to: Int, spaces: Int) -> Bool {
+    if to - from != spaces {
+      return false
+    }
+    for i in from..to {
+      if self.text.byte(i) != 32 {
+        return false
+      }
+    }
+    true
   }
 }
 
@@ -306,26 +338,26 @@ private fn letters(s: String, from: Int, to: Int) -> Int {
 
 private type Cleaner {
   text: String
-  all: List[Token]
+  all: Tokens
 
   // What is added: its pieces stand behind the text.
   more: List[String] = []
   size: Int
-  out: List[Token] = []
+  out: Tokens = Tokens()
 
   // The next token that isn't in `out` yet.
   next: Int = 0
 
   private var fn add(self, kind: Kind, piece: String) {
     self.more.push(piece)
-    self.out.push(Token(kind, self.size, self.size + piece.len()))
+    self.out.add(kind, self.size, self.size + piece.len())
     self.size += piece.len()
   }
 
   // Copies up to the token that starts here.
   var fn copy_to(self, at: Int) {
-    while self.next < self.all.len() and self.all[self.next].from < at {
-      self.out.push(self.all[self.next])
+    while self.next < self.all.len() and self.all.from(self.next) < at {
+      self.out.add(self.all.kinds[self.next], self.all.from(self.next), self.all.to(self.next))
       self.next += 1
     }
   }
@@ -356,7 +388,7 @@ private type Cleaner {
       self.add(tokens.Letters, self.label(label))
       self.add(tokens.CloseQuote, "\"")
     }
-    while self.all[self.next].from < b.open {
+    while self.all.from(self.next) < b.open {
       self.next += 1
     }
   }
@@ -370,7 +402,7 @@ private type Cleaner {
     let piece = piece_of(a.value)
     self.copy_to(from_of(piece))
     var end = self.next
-    while end < self.all.len() and self.all[end].from < to_of(piece) {
+    while end < self.all.len() and self.all.from(end) < to_of(piece) {
       end++
     }
     if around.len() == 1 and around[0] == "variable" and a.name == "type" {
@@ -383,7 +415,7 @@ private type Cleaner {
 
   private var fn keep(self, from: Int, to: Int) {
     for i in from..to {
-      self.out.push(self.all[i])
+      self.out.add(self.all.kinds[i], self.all.from(i), self.all.to(i))
     }
   }
 
@@ -395,20 +427,20 @@ private type Cleaner {
       self.keep(self.next, end)
       return
     }
-    while from < to and self.all[from].kind == tokens.NewLine {
+    while from < to and self.all.kinds[from] == tokens.NewLine {
       from++
     }
-    while to > from and self.all[to - 1].kind == tokens.NewLine {
+    while to > from and self.all.kinds[to - 1] == tokens.NewLine {
       to -= 1
     }
 
     // On more than one line it needs brackets.
     var lines = false
     for i in from..to {
-      let kind = self.all[i].kind
+      let kind = self.all.kinds[i]
       lines = lines or kind == tokens.NewLine or kind == tokens.LineComment
     }
-    let has_brackets = self.all[from].kind == tokens.OpenParen and self.all[to - 1].kind == tokens.CloseParen
+    let has_brackets = self.all.kinds[from] == tokens.OpenParen and self.all.kinds[to - 1] == tokens.CloseParen
     if lines and not has_brackets {
       self.add(tokens.OpenParen, "(")
     }
@@ -420,18 +452,18 @@ private type Cleaner {
 
   private fn is_only_part(self, end: Int) -> Bool {
     let first = self.next
-    if end - first < 5 or self.all[first].kind != tokens.OpenQuote or self.all[first + 1].kind != tokens.OpenPart {
+    if end - first < 5 or self.all.kinds[first] != tokens.OpenQuote or self.all.kinds[first + 1] != tokens.OpenPart {
       return false
     }
-    if self.all[end - 2].kind != tokens.ClosePart or self.all[end - 1].kind != tokens.CloseQuote {
+    if self.all.kinds[end - 2] != tokens.ClosePart or self.all.kinds[end - 1] != tokens.CloseQuote {
       return false
     }
-    if self.text.byte(self.all[first + 1].from) == 37 {
+    if self.text.byte(self.all.from(first + 1)) == 37 {
       return false
     }
     var quotes = 0
     for i in first + 2..end - 2 {
-      match self.all[i].kind {
+      match self.all.kinds[i] {
         OpenQuote -> quotes += 1
         CloseQuote -> quotes -= 1
         OpenPart, ClosePart, Letters -> {
@@ -448,13 +480,14 @@ private type Cleaner {
   // `list` becomes `list(any)`, and "list" `list(string)`.
   private var fn type(self, end: Int) {
     let count = end - self.next
-    let word = count == 1 or count == 3 ? self.all[self.next + count / 2] : Token(tokens.Nothing, 0, 0)
-    let name = self.text.slice(word.from, word.to)
-    if count == 1 and word.kind == tokens.Name and (name == "list" or name == "map" or name == "set") {
+    let word = self.next + count / 2
+    let kind = count == 1 or count == 3 ? self.all.kinds[word] : tokens.Nothing
+    let name = kind == tokens.Nothing ? "" : self.text.slice(self.all.from(word), self.all.to(word))
+    if count == 1 and kind == tokens.Name and (name == "list" or name == "map" or name == "set") {
       self.of(name, "any")
-    } else if word.kind == tokens.Letters and name == "string" {
+    } else if kind == tokens.Letters and name == "string" {
       self.add(tokens.Name, name)
-    } else if word.kind == tokens.Letters and (name == "list" or name == "map") {
+    } else if kind == tokens.Letters and (name == "list" or name == "map") {
       self.of(name, "string")
     } else {
       self.keep(self.next, end)
@@ -471,17 +504,23 @@ private type Cleaner {
 
 // ================================================================ all of it
 
+private fn tail_of(s: String, all: Tokens) -> Int {
+  let last = all.len() - 1
+  let start = s.starts_with("\u{FEFF}") ? 3 : 0
+  s.len() - (last < 0 ? start : all.to(last))
+}
+
 // A text that was read already, in the usual layout.
 fn laid_out(s: String, body: tree.Body, how: Layout) -> String {
   let all = tokens(s)
   if not how.clean_up {
-    var plain = Formatter(how, 0, s, all)
+    var plain = Formatter(how, 0, s, all, tail: tail_of(s, all))
     return plain.run()
   }
   var cleaner = Cleaner(s, all, size: s.len())
   cleaner.body(body, [])
   cleaner.copy_to(s.len() + 1)
-  var formatter = Formatter(how, 0, cleaner.more.len() == 0 ? s : s + cleaner.more.join(""), cleaner.out)
+  var formatter = Formatter(how, 0, cleaner.more.len() == 0 ? s : s + cleaner.more.join(""), cleaner.out, tail: tail_of(s, all))
   formatter.run()
 }
 

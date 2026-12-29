@@ -339,7 +339,7 @@ private type Fixer {
   private var fn attribute(self, e: Entry, path: String) -> Entry {
     var out = e
     self.start = path.len() - e.name.len()
-    let made = self.value(e, e.value, e.node, path)
+    let made = self.value(e, e.value, [], path)
     out.value = made
     out
   }
@@ -445,7 +445,7 @@ private type Fixer {
   }
 
   // A value with what is wrong in it changed.
-  private var fn value(self, e: Entry, v: Value, node: Node, path: String) -> Value {
+  private var fn value(self, e: Entry, v: Value, way: List[String], path: String) -> Value {
     match self.wrong[path] {
       some(why) -> {
         match other_form(v, why, e.json, label_names(self.how, e.name, 1)) {
@@ -455,7 +455,7 @@ private type Fixer {
           }
           none -> {}
         }
-        self.report.add(e.source, Fault(piece_of(node), "`{self.shown(path)}` {wanted(why)}, and this is {found(v)}"))
+        self.report.add(e.source, Fault(place_in(self.report, e, way), "`{self.shown(path)}` {wanted(why)}, and this is {found(v)}"))
         return v
       }
       none -> {}
@@ -463,26 +463,26 @@ private type Fixer {
 
     match v {
       Object(fields) -> {
-        let made = self.fields(e, fields, node, path)
+        let made = self.fields(e, fields, way, path)
         value.Object(made)
       }
       Mapped(_, fields) -> {
-        let made = self.fields(e, fields, node, path)
+        let made = self.fields(e, fields, way, path)
         value.Object(made)
       }
-      Marked(inside, _) -> self.value(e, inside, node, path)
+      Marked(inside, _) -> self.value(e, inside, way, path)
 
       // Only a value with parts has a way into it, so this is a list or a set.
       _ -> {
         var items = v.items()
         for name in self.missing[path] ?? [] {
           let i = name.to_int() ?? 0
-          self.report.add(e.source, Fault(piece_of(item_node(node, i)), "`{self.shown("{path}.{i}")}` is null, and here goes a value"))
+          self.report.add(e.source, Fault(place_in(self.report, e, and_then(way, name)), "`{self.shown("{path}.{i}")}` is null, and here goes a value"))
         }
         for i in 0..items.len() {
           let here = "{path}.{i}"
           if self.ways.has(here) {
-            let made = self.value(e, items[i], item_node(node, i), here)
+            let made = self.value(e, items[i], and_then(way, "{i}"), here)
             items[i] = made
           }
         }
@@ -491,18 +491,17 @@ private type Fixer {
     }
   }
 
-  private var fn fields(self, e: Entry, fields: Fields, node: Node, path: String) -> Fields {
+  private var fn fields(self, e: Entry, fields: Fields, way: List[String], path: String) -> Fields {
     var out = fields
     for name in self.missing[path] ?? [] {
       let near = nearest(name, fields.names)
       let help = near == "" ? "" : ": here is `{near}`, is it misspelled?"
-      self.report.add(e.source, Fault(piece_of(node), "`{self.shown(path)}` needs `{name}`{help}"))
+      self.report.add(e.source, Fault(place_in(self.report, e, way), "`{self.shown(path)}` needs `{name}`{help}"))
     }
-    let nodes = field_nodes(node)
     for i in 0..fields.len() {
       let here = joined(path, fields.names[i])
       if self.ways.has(here) {
-        let made = self.value(e, fields.values[i], nodes[fields.names[i]] ?? node, here)
+        let made = self.value(e, fields.values[i], and_then(way, fields.names[i]), here)
         out.values[i] = made
       }
     }
@@ -578,32 +577,68 @@ private fn labelled(v: Value, label: String) -> Value? {
   value.Tuple(out)
 }
 
-// The node of a part, or the whole when the file doesn't write it out.
-private fn item_node(node: Node, i: Int) -> Node {
+/*
+  The node of a part, for its place in a message, or of the nearest thing around it that the
+  file writes out. `way` has the names and the numbers that lead to it. Looked for only when
+  there's something to say, not for each value.
+*/
+private fn node_at(node: Node, way: List[String]) -> Node {
+  var at = node
+  for step in way {
+    match part_of(at, step) {
+      some(inside) -> at = inside
+      none -> return at
+    }
+  }
+  at
+}
+
+private fn part_of(node: Node, step: String) -> Node? {
   match node {
-    Items(_, items) -> i < items.len() ? items[i] : node
-    Parens(_, of) -> item_node(of, i)
-    _ -> node
+    Parens(_, of) -> part_of(of, step)
+    Items(_, items) -> {
+      let i = step.to_int() ?? -1
+      i >= 0 and i < items.len() ? items[i] : none
+    }
+    Pairs(_, keys, items) -> {
+      var names: List[String] = []
+      var found = -1
+      for i in 0..keys.len() {
+        let name = name_of(keys[i])
+        names.push(name)
+        found = name == step ? i : found
+      }
+      if found >= 0 {
+        return items[found]
+      }
+
+      // An object that became a list, see `labelled`: its items are in the order of the names.
+      let i = step.to_int() ?? -1
+      var sorted = names
+      sorted.sort()
+      i >= 0 and i < sorted.len() ? items[names.find(sorted[i]) ?? 0] : none
+    }
+    _ -> none
   }
 }
 
-// The nodes of an object by their name; those that aren't here are only in the whole.
-private fn field_nodes(node: Node) -> Map[String, Node] {
-  var out: Map[String, Node] = {}
-  match node {
-    Pairs(_, keys, items) -> {
-      for i in 0..keys.len() {
-        match keys[i] {
-          Key(_, key) -> out[key] = items[i]
-          Json(_, key) -> out[key] = items[i]
-          Literal(_, v) -> out[v.text() ?? ""] = items[i]
-          _ -> {}
-        }
-      }
-    }
-    Parens(_, of) -> out = field_nodes(of)
-    _ -> {}
+private fn name_of(key: Node) -> String {
+  match key {
+    Key(_, name) -> name
+    Json(_, name) -> name
+    Literal(_, v) -> v.text() ?? ""
+    _ -> ""
   }
+}
+
+// Where a value stands, while its message is still shown.
+private fn place_in(report: Report, e: Entry, way: List[String]) -> Int {
+  report.is_full() ? 0 : piece_of(node_at(e.node, way))
+}
+
+private fn and_then(way: List[String], step: String) -> List[String] {
+  var out = way
+  out.push(step)
   out
 }
 
@@ -671,8 +706,8 @@ private type Names {
           if e.is_block {
             let made = self.blocks(e, kept)
             out[i] = made
-          } else {
-            self.value(e, e.value, e.node, kept)
+          } else if not all_kept(e.value, kept) {
+            self.value(e, e.value, [], kept)
           }
         }
         none -> {
@@ -750,31 +785,33 @@ private type Names {
     out
   }
 
-  private var fn value(self, e: Entry, v: Value, node: Node, kept: Value) {
+  // Says which names are lost. `way` leads from the attribute to the value.
+  private var fn value(self, e: Entry, v: Value, way: List[String], kept: Value) {
     match v {
       Object(fields) -> {
-        let nodes = field_nodes(node)
         for i in 0..is_object(kept) ? fields.len() : 0 {
-          let below = nodes[fields.names[i]] ?? node
-          match kept.get(fields.names[i]) {
-            some(inside) -> self.value(e, fields.values[i], below, inside)
+          let name = fields.names[i]
+          match kept.get(name) {
+            some(inside) -> self.value(e, fields.values[i], and_then(way, name), inside)
             none -> {
               if not fields.values[i].is_null() {
-                self.report.add(e.source, Fault(piece_of(below), "there's no `{fields.names[i]}` in `{e.name}`{self.like(fields.names[i], kept.keys())}"))
+                let at = place_in(self.report, e, and_then(way, name))
+                let help = self.report.is_full() ? "" : self.like(name, kept.keys())
+                self.report.add(e.source, Fault(at, "there's no `{name}` in `{e.name}`{help}"))
               }
             }
           }
         }
       }
-      Mapped(_, fields) -> self.value(e, value.Object(fields), node, kept)
-      Marked(inside, _) -> self.value(e, inside, node, kept)
+      Mapped(_, fields) -> self.value(e, value.Object(fields), way, kept)
+      Marked(inside, _) -> self.value(e, inside, way, kept)
       Tuple(_), Listed(_, _), SetOf(_, _) -> {
         let items = v.items()
         let others = kept.items()
         if not is_object(kept) {
           for i in 0..items.len() {
             if i < others.len() {
-              self.value(e, items[i], item_node(node, i), others[i])
+              self.value(e, items[i], and_then(way, "{i}"), others[i])
             }
           }
         }
@@ -782,6 +819,48 @@ private type Names {
       _ -> {}
     }
   }
+}
+
+// Whether the type kept every name that a value has. Mostly it did, and this is quick.
+private fn all_kept(v: Value, kept: Value) -> Bool {
+  match v {
+    Object(fields) -> fields_kept(fields, kept)
+    Mapped(_, fields) -> fields_kept(fields, kept)
+    Tuple(items) -> items_kept(items, kept)
+    Listed(_, items) -> items_kept(items, kept)
+    SetOf(_, items) -> items_kept(items, kept)
+    Marked(inside, _) -> all_kept(inside, kept)
+    _ -> true
+  }
+}
+
+private fn fields_kept(fields: Fields, kept: Value) -> Bool {
+  match kept {
+    Object(others) -> {
+      for i in 0..fields.len() {
+        let at = others.find(fields.names[i])
+        if at < 0 ? not fields.values[i].is_null() : not all_kept(fields.values[i], others.values[at]) {
+          return false
+        }
+      }
+    }
+    _ -> {}
+  }
+  true
+}
+
+private fn items_kept(items: List[Value], kept: Value) -> Bool {
+  match kept {
+    Tuple(others) -> {
+      for i in 0..items.len() {
+        if i < others.len() and not all_kept(items[i], others[i]) {
+          return false
+        }
+      }
+    }
+    _ -> {}
+  }
+  true
 }
 
 private fn is_object(v: Value) -> Bool {

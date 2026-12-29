@@ -114,6 +114,11 @@ type Report {
     self.count == 0
   }
 
+  // Whether more of them would only be counted.
+  fn is_full(self) -> Bool {
+    self.count >= self.most
+  }
+
   fn failure(self) -> Error {
     var fields = self.fields
     fields["count"] = "{self.count}"

@@ -1,0 +1,24 @@
+/*
+  Changes a file as a careful person does: only what is asked, with every comment left
+  where it was.
+
+    binx run change.bx
+*/
+
+import fs
+import hcl
+
+fn main() -> ! {
+  let text = fs.read("servers.hcl")
+  let doc = hcl.open(text)
+    .set("server.web.size", "large")
+    .set_hcl("server.web.count", "var.busy ? 6 : 3")
+    .set("server.web.tags", {"team": "Laval"})
+    .remove("server.old")
+    .add_block_with("server", ["images"], {"size": "small"})
+
+  print(doc.text())
+
+  // What is in it can be asked too.
+  print("web: {doc.at("server.web.size").text() ?? "?"} ({doc.at("server.web.size").comment()})")
+}

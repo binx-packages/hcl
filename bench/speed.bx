@@ -1,0 +1,116 @@
+/*
+  What bench/go and bench/rust do too, one line for each: the work, the package, the
+  milliseconds for one time.
+
+    binx run speed.bx FOLDER      with what files.py makes there
+*/
+
+import fs
+import hcl
+import os
+import time
+
+type Address {
+  number: Int
+  street: String
+}
+
+type Cafe {
+  name: String
+  city: String
+  seats: Int
+  taxes: Float
+  open: Bool
+  tags: List[String]
+  address: Address
+}
+
+type Region {
+  region: String
+  cafe: List[Cafe]
+}
+
+type Drink {
+  name: String
+  price: Int
+}
+
+type Vars {
+  region: String
+  seats: List[Int]
+  open: Bool
+  drinks: List[Drink]
+}
+
+// `right` is what the work must give, so that all programs do the same.
+fn ms(what: String, times: Int, right: Int, work: fn() -> Int!) -> ! {
+  var best = 1.0e18
+  for _ in 0..5 {
+    let start = time.now_ns()
+    for _ in 0..times {
+      let got = work()
+      if got != right {
+        return Failed("{what}: got {got}, and {right} is right")
+      }
+    }
+    let took = (time.now_ns() - start).to_float() / 1_000_000.0 / times.to_float()
+    if took < best {
+      best = took
+    }
+  }
+  print("{what}~hcl~{best}")
+}
+
+// Works out every attribute of a body and of its blocks, and counts them.
+fn worked_out(body: hcl.Body, scope: hcl.Scope) -> Int! {
+  var count = 0
+  for a in body.attributes()? {
+    let _ = a.value.evaluate(scope)
+    count += 1
+  }
+  for b in body.blocks()? {
+    count += worked_out(b.body, scope)
+  }
+  count
+}
+
+fn main() -> ! {
+  let dir = os.args()[0]
+  let text = fs.read("{dir}/main.hcl")
+  let plain = fs.read("{dir}/cafes.hcl")
+  let as_json = fs.read("{dir}/cafes.json")
+
+  let vars = Vars("ca-east", [4, 8, 15], true, [Drink("latte", 5), Drink("tea", 3), Drink("mocha", 6)])
+  let scope = hcl.scope().allow(["upper", "lower", "join"]).set("var", vars)
+
+  ms("Read a file of 660 KB", 2, 1000, fn() => hcl.parse(text)?.blocks()?.len())
+  let body = hcl.parse(text)
+  ms("Work out its 11,001 values", 2, 11_001, fn() => worked_out(body, scope))
+
+  var numbers: List[Int] = []
+  for i in 0..10_000 {
+    numbers.push(i)
+  }
+  let list = hcl.scope().set("numbers", numbers)
+  let e = hcl.parse_expression("[for n in numbers : \"n$\{n * 2 + 1}\" if n % 3 == 0]")
+  ms("A `for` over 10,000 numbers", 5, 3334, fn() => e.evaluate(list)?.len())
+
+  ms("Fill a type with 1,000 blocks", 2, 1000, fn() => filled(hcl.parse(plain)))
+  ms("Fill it from JSON", 2, 1000, fn() => filled(hcl.parse_with(as_json, hcl.Reading(syntax: "json"))))
+
+  let changed = hcl.open(plain)?.set("cafe.c500.seats", 99)?.text().len()
+  ms("Open, change one value, write", 2, changed, fn() => hcl.open(plain)?.set("cafe.c500.seats", 99)?.text().len())
+
+  let laid_out = hcl.format(text)?.len()
+  ms("Lay it out as `terraform fmt`", 2, laid_out, fn() => hcl.format(text)?.len())
+
+  let region: Region = hcl.decode(plain)
+  let how = hcl.Writing(blocks: {"cafe": hcl.AsBlocks(["name"]), "address": hcl.AsBlocks()})
+  let size = hcl.encode_with(region, how)?.len()
+  ms("Write 1,000 blocks from a type", 2, size, fn() => hcl.encode_with(region, how)?.len())
+}
+
+private fn filled(body: hcl.Body) -> Int! {
+  let r: Region = hcl.decode_body(body, hcl.scope())
+  r.cafe.len()
+}

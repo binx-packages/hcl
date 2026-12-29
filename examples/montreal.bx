@@ -1,0 +1,52 @@
+/*
+  The settings of some cafes, in a file that people write by hand, in the program's own
+  types.
+
+    binx run montreal.bx
+*/
+
+import fs
+import hcl
+
+type Address {
+  street: String
+  number: Int
+}
+
+type Cafe {
+  // The label of the block: `cafe "plateau"`.
+  name: String
+  seats: Int = 20
+  terrace: Bool = false
+  address: Address
+}
+
+type Settings {
+  city: String
+  tax: Decimal
+  prices: Map[String, Decimal]
+  cafe: List[Cafe]
+}
+
+fn main() -> ! {
+  let text = fs.read("cafes.hcl")
+  // What the file may use: two variables, and the functions `max` and `min`.
+  let scope = hcl.scope().set("gst", 0.05).set("qst", 0.09975).allow(["max", "min"])
+
+  let settings: Settings = hcl.decode_with(text, scope)
+
+  for cafe in settings.cafe {
+    let place = cafe.terrace ? "with a terrace" : "inside"
+    print("{cafe.name}: {cafe.seats} seats {place}, {cafe.address.number} {cafe.address.street}")
+  }
+  let latte = settings.prices["latte"] ?? 0.0
+  print("A latte in {settings.city}: {(latte * settings.tax).round(2)} $")
+
+  // A mistake is shown with its place, and what to do.
+  let wrong = text.replace("seats   =", "seat    =")
+  let other: Settings! = hcl.decode_with(wrong, scope)
+  match other {
+    ok(_) -> print("no mistake?")
+    err(e) -> print(hcl.explain(wrong, e))
+  }
+}

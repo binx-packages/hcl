@@ -1,0 +1,43 @@
+/*
+  A language of a program's own, with HCL's grammar: jobs with variables, functions, and
+  blocks that are made from a list.
+
+    binx run plan.bx
+*/
+
+import fs
+import hcl
+
+// What the program expects in a `job`.
+fn job() -> hcl.Shape {
+  let step = hcl.shape().required("run", hcl.STRING).default("text", hcl.STRING, hcl.value_of(""))
+  hcl.shape().label("name").required("title", hcl.STRING).block_list("step", step)
+}
+
+fn main() -> ! {
+  let text = fs.read("report.hcl")
+  let file = hcl.parse(text)
+
+  // The functions that the file writes itself, and the rest of the file.
+  let written = hcl.written_functions(file, "function")
+
+  var vars = hcl.Fields()
+  for b in written.rest.blocks_of("variable", 1)? {
+    match b.body.attribute("default") {
+      some(a) -> vars.put(b.label(0), a.value.value()?)
+      none -> {}
+    }
+  }
+  let scope = hcl.scope().standard().functions(written.functions).value("var", hcl.Object(vars))
+
+  for b in written.rest.blocks_of("job", 1)? {
+    let made = job().read_block(b.body.expand(scope), b.labels, scope)
+    print(hcl.json_of(made))
+  }
+
+  // Which variables does it need? Asked before anything is worked out.
+  let title = hcl.parse_expression("var.price * (1 + tax)")
+  for path in title.variables() {
+    print("needs {path.text()}")
+  }
+}

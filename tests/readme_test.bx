@@ -1,0 +1,248 @@
+/*
+  The README's examples, with what it says they give. The last test looks whether every
+  line of BinX in the README stands here.
+*/
+
+import fs
+import hcl
+
+type Cafe {
+  name: String
+  seats: Int = 20
+  street: String
+}
+
+type Settings {
+  city: String
+  cafe: List[Cafe]
+}
+
+let FILE = """
+  # The cafes that open this summer.
+  city = "Montreal"
+
+  cafe "plateau" \{
+    seats  = 24
+    street = "avenue du Mont-Royal"
+  }
+
+  cafe "verdun" \{
+    street = "rue Wellington"
+  }
+
+  """
+
+let SERVERS = """
+  # Where the servers are.
+  region = "ca-east" # Montreal
+
+  server "web" \{
+    size  = "small" # enough for now
+    ports = [80]
+  }
+
+  """
+
+fn message[T](got: T!) -> String {
+  match got {
+    ok(_) -> "no failure"
+    err(e) -> e.message
+  }
+}
+
+fn settings_of(text: String) -> Settings! {
+  hcl.decode(text)
+}
+
+fn test_the_first_example() -> ! {
+  let text = FILE
+  let settings: Settings = hcl.decode(text)
+  assert_eq(settings.cafe[0].name, "plateau")
+  assert_eq(settings.cafe[1].seats, 20)
+
+  let doc = hcl.open(text).set("cafe.verdun.seats", 30)
+  assert_eq(doc.text(), text.replace("  street = \"rue Wellington\"\n", "  street = \"rue Wellington\"\n  seats  = 30\n"))
+}
+
+fn test_variables_and_functions() -> ! {
+  let scope = hcl.scope()
+    .set("gst", 0.05)
+    .set("shop", {"city": "Laval"})
+    .allow(["upper", "max"])
+
+  assert_eq(hcl.json_of(hcl.evaluate("10 * (1 + gst)", scope)?), "10.5")
+  assert_eq(hcl.evaluate("upper(shop.city)", scope)?.text(), "LAVAL")
+  assert_eq(hcl.render("Hello $\{shop.city}!", scope), "Hello Laval!")
+
+  let all = hcl.scope().standard()
+  assert_eq(all.function_names().len(), 102)
+  assert_eq(hcl.json_of(hcl.evaluate("0.1 + 0.2", all)?), "0.3")
+  assert_eq(hcl.json_of(hcl.evaluate("pow(2, 64)", all)?), "18446744073709551616")
+  assert_eq(hcl.evaluate("\"a$\{sensitive(5)}\"", all)?.marks(), ["sensitive"])
+  assert_eq(hcl.evaluate("format(\"%.1f\", 2.55)", all)?.text(), "2.6")
+}
+
+fn test_your_own_functions() -> ! {
+  let taxes = hcl.function("with_taxes", fn(given) => hcl.value_of(given.decimal(0) * 1.14975))
+    .takes("price", hcl.NUMBER)
+    .gives(hcl.NUMBER)
+
+  assert_eq(hcl.json_of(hcl.evaluate("with_taxes(100)", hcl.scope().function(taxes))?), "114.975")
+
+  let text = """
+    function "slug" \{
+      params = [name]
+      result = replace(lower(name), " ", "-")
+    }
+
+    page = slug("Vieux Port")
+    """
+  let written = hcl.written_functions(hcl.parse(text), "function")
+  let scope = hcl.scope().standard().functions(written.functions)
+  match written.rest.attribute("page") {
+    some(page) -> assert_eq(page.value.evaluate(scope)?.text(), "vieux-port")
+    none -> assert(false)
+  }
+}
+
+fn test_part_by_part() -> ! {
+  let text = FILE
+  var lines: List[String] = []
+  let file = hcl.parse(text)
+  for cafe in file.blocks()? {
+    print("{cafe.kind} {cafe.label(0)}, {cafe.span().text()}")
+    lines.push("{cafe.kind} {cafe.label(0)}, {cafe.span().text()}")
+  }
+  assert_eq(lines[0], "cafe plateau, line 4, column 1")
+
+  let price = hcl.parse_expression("var.price * (1 + tax)")
+  let needs = price.variables()
+  assert_eq(needs[0].text(), "var.price")
+  assert_eq(needs[1].text(), "tax")
+  assert_eq(price.evaluate(hcl.scope().set("var", {"price": 100}).set("tax", 0.05))?.int(), 105)
+
+  let schema = hcl.schema().required("city").optional("seats").block("cafe", ["name"])
+  let content = hcl.parse(text)?.content(schema)
+  assert_eq(content.blocks_of("cafe").len(), 2)
+}
+
+fn test_by_a_shape() -> ! {
+  let text = FILE
+  let cafe = hcl.shape()
+    .required("street", hcl.STRING)
+    .default("seats", hcl.NUMBER, hcl.value_of(20))
+
+  let shape = hcl.shape().required("city", hcl.STRING).block_map("cafe", ["name"], cafe)
+  let v = shape.read(hcl.parse(text), hcl.scope())
+  assert(hcl.json_of(v).starts_with("\{\"cafe\":\{\"plateau\":\{\"seats\":24,"))
+}
+
+// The lines that a change made.
+private fn new_lines(doc: hcl.Document) -> String {
+  let old = SERVERS.split("\n")
+  var out: List[String] = []
+  for line in doc.text().split("\n") {
+    if not old.contains(line) {
+      out.push(line.trim())
+    }
+  }
+  out.join(" | ")
+}
+
+fn test_the_changes() -> ! {
+  let doc = hcl.open(SERVERS)
+  assert_eq(doc.format()?.text(), SERVERS)
+  assert_eq(new_lines(doc.set("server.web.size", "large")), "size  = \"large\" # enough for now")
+  assert_eq(new_lines(doc.set("server.web.count", 3)), "count = 3")
+  assert_eq(new_lines(doc.set_hcl("region", "var.region")), "region = var.region # Montreal")
+  assert_eq(new_lines(doc.push("server.web.ports", 443)), "ports = [80, 443]")
+  assert_eq(new_lines(doc.insert("server.web.ports", 0, 22)), "ports = [22, 80]")
+  assert_eq(doc.remove("server.web")?.text(), "# Where the servers are.\nregion = \"ca-east\" # Montreal\n")
+  assert_eq(new_lines(doc.rename("server.web.size", "type")), "type  = \"small\" # enough for now")
+  assert_eq(new_lines(doc.set_labels("server.web", ["api"])), "server \"api\" \{")
+  assert(doc.add_block("server", ["images"])?.text().ends_with("}\n\nserver \"images\" \{\n}\n"))
+  assert_eq(new_lines(doc.add_block_with("server", ["images"], {"size": "small"})), "server \"images\" \{ | size = \"small\"")
+  assert_eq(new_lines(doc.append("a = 1")), "a = 1")
+  assert(doc.clear("server.web")?.text().ends_with("server \"web\" \{}\n"))
+  assert_eq(new_lines(doc.set_comment("region", "Laval")), "region = \"ca-east\" # Laval")
+  assert_eq(new_lines(doc.set_comment_above("region", "In Canada.")), "# In Canada.")
+  let other = hcl.open("a = var.region\nb = \"in $\{var.region}\"\n")
+  assert_eq(other.rename_variable("var.region", "var.place")?.text(), "a = var.place\nb = \"in $\{var.place}\"\n")
+
+  let size = doc.at("server.web.size")
+  assert_eq(size.text(), "small")
+  assert_eq(size.comment(), "enough for now")
+  assert(size.exists())
+  assert(not doc.has("server.db"))
+}
+
+fn test_writing() -> ! {
+  let settings = settings_of(FILE)
+  let how = hcl.Writing(blocks: {"cafe": hcl.AsBlocks(["name"])})
+  let text = hcl.encode_with(settings, how)
+  assert(fs.read("README.md").contains("```hcl\n{text}```"), text)
+}
+
+fn test_layout() -> ! {
+  assert_eq(hcl.format("a = \"$\{city}\"\n"), "a = city\n")
+  assert_eq(hcl.format_with("a \{\nb=\"$\{city}\"\n}\n", hcl.Layout(indent: 4, clean_up: false)), "a \{\n    b = \"$\{city}\"\n}\n")
+}
+
+fn test_json() -> ! {
+  let body = hcl.parse_with('{"city": "Laval", "cafe": {"centre": {"street": "${road}"}}}', hcl.Reading(syntax: "json"))
+  let settings: Settings = hcl.decode_body(body, hcl.scope().set("road", "rue Principale"))
+  assert_eq(settings.cafe[0].street, "rue Principale")
+}
+
+fn test_the_messages() -> ! {
+  let readme = fs.read("README.md")
+  let text = FILE.replace("seats  =", "seat   =")
+  match settings_of(text) {
+    ok(_) -> assert(false)
+    err(e) -> {
+      assert(readme.contains("```\n{hcl.explain(text, e).trim_end()}\n```"), hcl.explain(text, e))
+      assert_eq(e.fields["problem"], "there's no attribute `seat` here: did you mean `seats`?")
+    }
+  }
+  let scope = hcl.scope().set("city", "Laval")
+  let wrong: Settings! = hcl.decode_with(FILE.replace("\"Montreal\"", "cty"), scope)
+  for said in [
+    message(settings_of(text)),
+    message(settings_of(FILE.replace("= 24", "= \"many\""))),
+    message(settings_of(FILE.replace("  street = \"avenue du Mont-Royal\"\n", ""))),
+    message(wrong),
+    message(settings_of(FILE.replace("\"Montreal\"", "Montreal"))),
+  ] {
+    assert(readme.contains("| ``{said}`` |"), said)
+  }
+}
+
+fn test_values_not_known_yet() -> ! {
+  let scope = hcl.scope().unknown("address", hcl.STRING).standard()
+  assert_eq(hcl.evaluate("\"http://$\{address}/\"", scope)?.is_known(), false)
+  assert_eq(hcl.evaluate("address == \"\" ? 1 : 2", scope)?.is_known(), false)
+  assert_eq(message(hcl.evaluate("address.city", scope)), "line 1, column 1: this is a string, which has no `city`")
+}
+
+// Without the comment at the end, and with one space where there are more.
+private fn plain(line: String) -> String {
+  var out = line.trim()
+  match out.find("  //") {
+    some(at) -> out = out.slice(0, at)
+    none -> {}
+  }
+  out.trim()
+}
+
+fn test_every_line_of_binx_stands_here() -> ! {
+  let here = fs.read("tests/readme_test.bx")
+  var count = 0
+  let pieces = fs.read("README.md").split("```binx\n")
+  for i in 1..pieces.len() {
+    for line in pieces[i].split("\n```")[0].split("\n") {
+      assert(here.contains(plain(line)), "this line of the README isn't in this test: {line}")
+      count += 1
+    }
+  }
+  assert(count > 40)
+}

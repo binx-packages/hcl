@@ -1365,13 +1365,18 @@ private fn whole_answer(how: Operator, x: Int, y: Int) -> Value? {
       some(n) -> value.Whole(n)
       none -> none
     }
+
+    // One below 0 can be too large with its sign turned, and what is left over needs digits.
+    Divided -> y > 0 and x % y == 0 ? value.Whole(x / y) : none
+    Rest -> y > 0 ? value.Whole(x % y) : none
     Equal -> x == y ? YES : NO
     Different -> x == y ? NO : YES
     Less -> x < y ? YES : NO
     LessOrEqual -> x <= y ? YES : NO
     More -> x > y ? YES : NO
-    MoreOrEqual -> x >= y ? YES : NO
-    _ -> none
+
+    // `>=`: `&&` and `||` have no numbers.
+    _ -> x >= y ? YES : NO
   }
 }
 

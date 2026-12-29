@@ -253,7 +253,7 @@ fn test_a_json_file_fills_a_type() -> ! {
   let one: OneCafe = hcl.decode_body(hcl.parse_with("\{\"cafe\": \{\"name\": \"x\"}}", hcl.Reading(syntax: "json")), hcl.scope())
   assert_eq(one.cafe.name, "x")
   let bad: City! = hcl.decode_body(hcl.parse_with("\{\"city\": \"x\", \"cafe\": \{\"a\": 5}}", hcl.Reading(syntax: "json")), hcl.scope())
-  assert_eq(message(bad), "line 1, column 23: `cafe[0]` needs `name`")
+  assert_eq(message(bad), "line 1, column 29: `cafe[0]` needs `name`")
 }
 
 fn test_values_with_marks_and_sets() -> ! {
@@ -317,6 +317,16 @@ fn test_maps_and_lists_that_functions_make() -> ! {
   assert_eq(message(bad), "line 1, column 10: `prices.tea` must be a number, and this is the string \"none\"")
   let marked: Priced! = hcl.decode_with("lines = sensitive([\{ item = \"latte\", cents = 5, sugar = true }])\n", scope)
   assert_eq(message(marked), "line 1, column 9: there's no `sugar` in `lines`: there is cents, item")
+}
+
+// A message points at the part of the value, however its key is written.
+fn test_mistakes_under_keys_of_all_kinds() -> ! {
+  let start = "city = \"Laval\"\ncafe \"x\" \{\n address = "
+  assert_eq(city(start + "\{ \"street\" = \"a\", \"floor\" = 2 }\n}\n"), "line 3, column 40: there's no `floor` in `address`: there is number, street")
+  assert_eq(city(start + "\{ (\"street\") = \"a\", (\"fl\") = 2 }\n}\n"), "line 3, column 12: there's no `fl` in `address`: there is number, street")
+  let made: City! = hcl.decode_with(start + "tomap(\{ street = \"a\", floor = \"2\" })\n}\n", hcl.scope().standard())
+  assert_eq(message(made), "line 3, column 12: there's no `floor` in `address`: there is number, street")
+  assert_eq(city(start + "\{ street = [1] }\n}\n"), "line 3, column 23: `address.street` must be a string, and this is a list")
 }
 
 fn test_more_mistakes() -> ! {

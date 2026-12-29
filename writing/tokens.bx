@@ -6,6 +6,7 @@
 
 import syntax.letters.{has_at, name_end}
 import syntax.parser.{comment_end, letter_end}
+import syntax.source.{from_of, span, to_of}
 
 enum Kind {
   Nothing
@@ -51,10 +52,31 @@ enum Kind {
   Sign
 }
 
-type Token {
-  kind: Kind
-  from: Int
-  to: Int
+// All of them, side by side in two lists: a list of types would take a piece of memory for
+// each. `pieces` is where they are, see `span`.
+type Tokens {
+  kinds: List[Kind] = []
+  pieces: List[Int] = []
+
+  fn len(self) -> Int {
+    self.kinds.len()
+  }
+
+  @inline
+  fn from(self, i: Int) -> Int {
+    from_of(self.pieces[i])
+  }
+
+  @inline
+  fn to(self, i: Int) -> Int {
+    to_of(self.pieces[i])
+  }
+
+  @inline
+  var fn add(self, kind: Kind, from: Int, to: Int) {
+    self.kinds.push(kind)
+    self.pieces.push(span(from, to))
+  }
 }
 
 // What a part of a template is in, to know where it goes on.
@@ -69,11 +91,11 @@ private type Around {
 type Lexer {
   text: String
   at: Int = 0
-  out: List[Token] = []
+  out: Tokens = Tokens()
   private around: List[Around] = []
 
   private var fn put(self, kind: Kind, to: Int) {
-    self.out.push(Token(kind, self.at, to))
+    self.out.add(kind, self.at, to)
     self.at = to
   }
 
@@ -264,32 +286,33 @@ type Lexer {
     }
   }
 
-  // Where the closing word of a long text ends, when it's what this line has. Or 0.
+  // Where the closing word of a long text ends, when it's what this line has. Or 0. The
+  // spaces after it stay, as in `terraform fmt`.
   private fn closing(self, from: Int, word: String) -> Int {
     let n = self.text.len()
     var i = from
     while i < n and (self.text.byte(i) == 32 or self.text.byte(i) == 9) {
       i++
     }
-    let end = i + word.len()
     if not has_at(self.text, i, word) {
       return 0
     }
-    var after = end
+    var after = i + word.len()
     while after < n and (self.text.byte(after) == 32 or self.text.byte(after) == 9 or self.text.byte(after) == 13) {
       after++
     }
-    after == n or self.text.byte(after) == 10 ? end : 0
+    after == n or self.text.byte(after) == 10 ? after : 0
   }
 }
 
-fn tokens(text: String) -> List[Token] {
+fn tokens(text: String) -> Tokens {
   var lexer = Lexer(text)
   lexer.all()
   lexer.out
 }
 
 // How many brackets this opens: 1, -1 for one that closes, or 0.
+@inline
 fn opens(kind: Kind) -> Int {
   match kind {
     OpenPart, OpenBrace, OpenBracket, OpenParen -> 1

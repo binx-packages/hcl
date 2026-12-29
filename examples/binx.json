@@ -1,0 +1,6 @@
+{
+  "name": "hcl_examples",
+  "dependencies": {
+    "hcl": ".."
+  }
+}
