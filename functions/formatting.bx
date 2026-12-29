@@ -1,0 +1,420 @@
+/*
+  `format`: a text with values in it, as the C function printf makes one.
+
+    %v  a value, as it is          %#v  as JSON
+    %s  a text                     %q   a text in quotes
+    %d  a whole number             %b %o %x %X  in base 2, 8 and 16
+    %f  a number with a point      %e %E  with an exponent    %g %G  the shorter one
+    %t  true or false
+
+  Between the % and the letter: flags (`-`, `+`, a space, `0`, `#`), a width, `.` and how
+  many digits, and `[2]` for the second argument.
+*/
+
+import bignum
+import functions.asked.{Asked, wrong}
+import functions.encoding.{to_json}
+import text
+import values.convert.{converted}
+import values.numbers as exact
+import values.value.{Value, text_of}
+
+// Wider than this is no text for people.
+let MOST_WIDTH = 100_000
+
+private type Verb {
+  raw: String = ""
+  letter: Int = 0
+  place: Int = 0
+  zero: Bool = false
+  sharp: Bool = false
+  minus: Bool = false
+  plus: Bool = false
+  space: Bool = false
+  width: Int = -1
+  digits: Int = -1
+}
+
+fn format(a: Asked) -> Value! {
+  text_of(formatted(a.text(0), a.values.slice(1, a.len()), a))
+}
+
+/*
+  One text for each item of the lists, which must all be of one length. What isn't a list
+  comes back in each text.
+*/
+fn format_list(a: Asked) -> Value! {
+  let given = a.values.slice(1, a.len())
+  var count = -1
+  var longest = 0
+  for i in 0..given.len() {
+    if not is_list(given[i]) {
+      continue
+    }
+    let size = given[i].len()
+    if count >= 0 and size != count {
+      return wrong(i + 1, "this list has {size} items, and the one before it {count}: they must be of one length")
+    }
+    count = size
+    longest = i
+  }
+  let turns = count < 0 ? 1 : count
+  a.room(turns * a.len())?
+
+  var out: List[Value] = []
+  for turn in 0..turns {
+    var now = given
+    for i in 0..given.len() {
+      if is_list(given[i]) {
+        now[i] = given[i].items()[turn]
+      }
+    }
+    let made = formatted(a.text(0), now, a) catch e {
+      return wrong(0, "{e.message}, for item {turn} of the list in argument {longest + 2}")
+    }
+    out.push(text_of(made))
+  }
+  value.Listed(value.TextType, out)
+}
+
+private fn is_list(v: Value) -> Bool {
+  match v {
+    Listed(_, _), SetOf(_, _), Tuple(_) -> true
+    _ -> false
+  }
+}
+
+private fn formatted(s: String, given: List[Value], a: Asked) -> String! {
+  var out: List[String] = []
+  var size = 0
+  var from = 0
+  var i = 0
+  var next = 0
+  var used = 0
+  while i < s.len() {
+    if s.byte(i) != 37 {
+      i++
+      continue
+    }
+    out.push(s.slice(from, i))
+    if i + 1 < s.len() and s.byte(i + 1) == 37 {
+      out.push("%")
+      i += 2
+      from = i
+      continue
+    }
+
+    let verb = read_verb(s, i, next)
+    next = verb.place + 1
+    used = next > used ? next : used
+    if verb.place >= given.len() {
+      return wrong(0, "`{verb.raw}` needs argument {verb.place + 2}, and there are {given.len() + 1}")
+    }
+    let made = shown(verb, given[verb.place])
+    size += made.len()
+    a.room_for_text(size)?
+    out.push(made)
+    i += verb.raw.len()
+    from = i
+  }
+  out.push(s.slice(from, s.len()))
+  if used < given.len() {
+    return wrong(used + 1, used == 0 ? "the text has no `%` for this argument" : "the text uses only {used} of the values after it")
+  }
+  out.join("")
+}
+
+private fn read_verb(s: String, start: Int, next: Int) -> Verb! {
+  var verb = Verb(place: next)
+  let n = s.len()
+  var i = start + 1
+  while i < n {
+    match s.byte(i) {
+      48 -> verb.zero = true
+      35 -> verb.sharp = true
+      45 -> verb.minus = true
+      43 -> verb.plus = true
+      32 -> verb.space = true
+      _ -> break
+    }
+    i++
+  }
+  let width = number_at(s, i)
+  if width.end > i {
+    verb.width = width.number
+    i = width.end
+  }
+  if i < n and s.byte(i) == 46 {
+    let digits = number_at(s, i + 1)
+    verb.digits = digits.number
+    i = digits.end
+  }
+  if i < n and s.byte(i) == 91 {
+    let place = number_at(s, i + 1)
+    if place.end == i + 1 or place.number == 0 or place.end >= n or s.byte(place.end) != 93 {
+      return wrong(0, "after `[` comes the number of an argument, from 1, and `]`")
+    }
+    verb.place = place.number - 1
+    i = place.end + 1
+  }
+  if verb.width > MOST_WIDTH or verb.digits > MOST_WIDTH {
+    return wrong(0, "a width is at most {MOST_WIDTH}")
+  }
+  if i >= n {
+    return wrong(0, "the text ends inside of a `%`: a `%` alone is written `%%`")
+  }
+  verb.letter = s.byte(i)
+  let end = text.next_code_point(s, i)
+  verb.raw = s.slice(start, end)
+  verb
+}
+
+private type NumberAt {
+  number: Int
+  end: Int
+}
+
+private fn number_at(s: String, from: Int) -> NumberAt {
+  var i = from
+  var out = 0
+  while i < s.len() and s.byte(i) >= 48 and s.byte(i) <= 57 {
+    out = out > MOST_WIDTH ? out : out * 10 + s.byte(i) - 48
+    i++
+  }
+  NumberAt(out, i)
+}
+
+private fn shown(verb: Verb, v: Value) -> String! {
+  let letter = verb.letter
+  if v.is_null() and letter != 118 {
+    return wrong(verb.place + 1, "`{verb.raw}` can't show null: `%v` can")
+  }
+  match letter {
+    118 -> as_it_is(verb, v)
+    116 -> {
+      let on = converted(v, value.BoolType) catch e {
+        return wrong(verb.place + 1, "`{verb.raw}`: {e.message}")
+      }
+      (on.bool() ?? false) ? "true" : "false"
+    }
+    115, 113 -> {
+      let made = converted(v, value.TextType) catch e {
+        return wrong(verb.place + 1, "`{verb.raw}`: {e.message}: `%v` or `jsonencode` show any value")
+      }
+      var s = made.text() ?? ""
+      if verb.digits > 0 {
+        s = first_letters(s, verb.digits)
+      }
+      padded(verb, letter == 113 ? to_json(value.Text(s)) : s)
+    }
+    98, 100, 111, 120, 88, 101, 69, 102, 103, 71 -> {
+      let made = converted(v, value.NumberType) catch e {
+        return wrong(verb.place + 1, "`{verb.raw}`: {e.message}")
+      }
+      numeral(verb, made.digits() ?? "0")
+    }
+    _ -> return wrong(0, "there's no `{verb.raw}`: after a `%` comes one of v, s, q, d, b, o, x, X, f, e, E, g, G and t")
+  }
+}
+
+private fn as_it_is(verb: Verb, v: Value) -> String {
+  if not verb.sharp {
+    match v {
+      Text(s) -> return padded(verb, s)
+      Whole(_), Number(_) -> return padded(verb, shortest(v.digits() ?? "0", -1, "e"))
+      _ -> {}
+    }
+  }
+  padded(verb, to_json(v))
+}
+
+fn first_letters(s: String, count: Int) -> String {
+  var i = 0
+  for _ in 0..count {
+    if i >= s.len() {
+      break
+    }
+    i = text.next_grapheme(s, i)
+  }
+  s.slice(0, i)
+}
+
+private fn padded(verb: Verb, s: String) -> String {
+  let missing = verb.width - (verb.width > 0 ? text.grapheme_count(s) : 0)
+  if missing <= 0 {
+    return s
+  }
+  let fill = (verb.zero ? "0" : " ").repeat(missing)
+  verb.minus ? s + fill : fill + s
+}
+
+// ================================================================ numbers
+
+private fn numeral(verb: Verb, plain: String) -> String! {
+  let below = plain.starts_with("-")
+  let size = below ? exact.negative(plain) : plain
+  var whole = false
+  let digits = match verb.letter {
+    101 -> scientific(size, verb.digits < 0 ? 6 : verb.digits, "e")
+    69 -> scientific(size, verb.digits < 0 ? 6 : verb.digits, "E")
+    102 -> rounded(size, verb.digits < 0 ? 6 : verb.digits)
+    103 -> shortest(size, verb.digits, "e")
+    71 -> shortest(size, verb.digits, "E")
+    _ -> {
+      whole = true
+      if not exact.is_whole(plain) {
+        return wrong(verb.place + 1, "`{verb.raw}` shows a whole number, and this is {plain}: use `%f` or `floor`")
+      }
+      let made = in_base(verb, size)
+      made.len() < verb.digits ? "0".repeat(verb.digits - made.len()) + made : made
+    }
+  }
+
+  let sign = below ? "-" : verb.plus ? "+" : verb.space ? " " : ""
+  let before = verb.sharp ? base_mark(verb.letter) : ""
+  let missing = verb.width - sign.len() - before.len() - digits.len()
+  if missing <= 0 {
+    return sign + before + digits
+  }
+  if verb.minus {
+    return sign + before + digits + " ".repeat(missing)
+  }
+
+  // Zeros go after the sign. A number of digits that is asked for turns them off.
+  if verb.zero and not (whole and verb.digits >= 0) {
+    return sign + before + "0".repeat(missing) + digits
+  }
+  " ".repeat(missing) + sign + before + digits
+}
+
+private fn base_mark(letter: Int) -> String {
+  match letter {
+    98 -> "0b"
+    111 -> "0"
+    120 -> "0x"
+    88 -> "0X"
+    _ -> ""
+  }
+}
+
+private fn in_base(verb: Verb, plain: String) -> String! {
+  let base = match verb.letter {
+    98 -> 2
+    111 -> 8
+    100 -> 10
+    _ -> 16
+  }
+  if base == 10 {
+    return plain
+  }
+  let made = bignum.parse(plain)?.text_base(base)
+  verb.letter == 88 ? made.upper() : made
+}
+
+// The digits of a number without its point, and where that was: 0.012 is "12" and -1.
+private type Figures {
+  digits: String
+  point: Int
+}
+
+private fn figures(plain: String) -> Figures {
+  let point = plain.find(".") ?? plain.len()
+  let all = plain.replace(".", "")
+  var first = 0
+  while first < all.len() and all.byte(first) == 48 {
+    first++
+  }
+  var last = all.len()
+  while last > first and all.byte(last - 1) == 48 {
+    last -= 1
+  }
+  last == first ? Figures("", 0) : Figures(all.slice(first, last), point - first)
+}
+
+// The first `count` digits, the last one rounded: a half goes to the even one.
+private fn round_to(f: Figures, count: Int) -> Figures {
+  if count >= f.digits.len() {
+    return f
+  }
+  if count < 0 {
+    return Figures("", 0)
+  }
+  let kept = f.digits.slice(0, count)
+  let next = f.digits.byte(count)
+  let half = next == 53 and count + 1 == f.digits.len()
+  let odd = count > 0 and kept.byte(count - 1) % 2 == 1
+  let up = half ? odd : next >= 53
+  if not up {
+    return trimmed(kept, f.point)
+  }
+
+  // Up: 9s at the end become a 1 before them.
+  var i = count
+  while i > 0 and kept.byte(i - 1) == 57 {
+    i -= 1
+  }
+  if i == 0 {
+    return Figures("1", f.point + 1)
+  }
+  Figures("{kept.slice(0, i - 1)}{kept.byte(i - 1) - 47}", f.point)
+}
+
+private fn trimmed(digits: String, point: Int) -> Figures {
+  var last = digits.len()
+  while last > 0 and digits.byte(last - 1) == 48 {
+    last -= 1
+  }
+  last == 0 ? Figures("", 0) : Figures(digits.slice(0, last), point)
+}
+
+// With this many digits after the point.
+fn rounded(plain: String, places: Int) -> String {
+  let from = figures(plain)
+  laid_out(round_to(from, from.point + places), places)
+}
+
+private fn laid_out(f: Figures, places: Int) -> String {
+  let whole = f.point <= 0 ? "0" : f.point >= f.digits.len() ? f.digits + "0".repeat(f.point - f.digits.len()) : f.digits.slice(0, f.point)
+  if places <= 0 {
+    return whole
+  }
+  let zeros = f.point < 0 ? (-f.point < places ? -f.point : places) : 0
+  let rest = f.point <= 0 ? f.digits : f.point < f.digits.len() ? f.digits.slice(f.point, f.digits.len()) : ""
+  let made = "0".repeat(zeros) + rest
+  "{whole}.{made}{"0".repeat(places - made.len())}"
+}
+
+private fn scientific(plain: String, places: Int, mark: String) -> String {
+  with_exponent(round_to(figures(plain), places + 1), places, mark)
+}
+
+private fn with_exponent(f: Figures, places: Int, mark: String) -> String {
+  let first = f.digits == "" ? "0" : f.digits.slice(0, 1)
+  let rest = f.digits.len() > 1 ? f.digits.slice(1, f.digits.len()) : ""
+  let after = places > 0 ? ".{rest}{"0".repeat(places - rest.len())}" : ""
+  let e = f.digits == "" ? 0 : f.point - 1
+  let size = e < 0 ? -e : e
+  "{first}{after}{mark}{e < 0 ? "-" : "+"}{size < 10 ? "0" : ""}{size}"
+}
+
+/*
+  The shorter of both. Without a number of digits all of them show, and from a million on
+  with an exponent.
+*/
+fn shortest(plain: String, digits: Int, mark: String) -> String {
+  let below = plain.starts_with("-")
+  let all = figures(below ? exact.negative(plain) : plain)
+  let count = digits == 0 ? 1 : digits
+  let f = count < 0 ? all : round_to(all, count)
+  var most = count < 0 ? 6 : count
+  if count > f.digits.len() and f.digits.len() >= f.point {
+    most = f.digits.len()
+  }
+  let e = f.point - 1
+  let made = if f.digits != "" and (e < -4 or e >= most) {
+    with_exponent(f, f.digits.len() - 1, mark)
+  } else {
+    laid_out(f, f.digits.len() > f.point ? f.digits.len() - f.point : 0)
+  }
+  below ? "-" + made : made
+}

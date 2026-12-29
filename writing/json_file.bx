@@ -1,0 +1,201 @@
+/*
+  A file in HCL's own syntax as the JSON that Terraform reads too (`main.tf.json`). What
+  needs a variable or a function becomes a text with `$\{}` in it.
+*/
+
+import functions.encoding.{quoted, to_json}
+import syntax.source.{Fault, Source, failure, from_of, to_of}
+import syntax.tree.{Node, piece_of}
+
+// Blocks by a name of theirs, in the order in which the names come.
+private type Groups {
+  names: List[String] = []
+  blocks: List[List[tree.Block]] = []
+  private places: Map[String, Int] = {}
+
+  var fn add(self, name: String, b: tree.Block) {
+    match self.places[name] {
+      some(i) -> self.blocks[i].push(b)
+      none -> {
+        self.places[name] = self.names.len()
+        self.names.push(name)
+        self.blocks.push([b])
+      }
+    }
+  }
+}
+
+type JsonFile {
+  source: Source
+  private parts: List[String] = []
+
+  private var fn put(self, s: String) {
+    self.parts.push(s)
+  }
+
+  private var fn line(self, level: Int) {
+    self.put("\n{"  ".repeat(level)}")
+  }
+
+  private fn cut(self, piece: Int) -> String {
+    self.source.text.slice(from_of(piece), to_of(piece))
+  }
+
+  var fn body(self, body: tree.Body, level: Int) -> ! {
+    if body.attributes.len() == 0 and body.blocks.len() == 0 {
+      self.put("\{}")
+      return
+    }
+    self.put("\{")
+    var first = true
+    for a in body.attributes {
+      self.key(a.name, first, level + 1)
+      self.value(a.value, level + 1)
+      first = false
+    }
+
+    // JSON has a name once, so all blocks of a kind go together.
+    var used: Map[String, Bool] = {}
+    for a in body.attributes {
+      used[a.name] = true
+    }
+    var kinds = Groups()
+    for b in body.blocks {
+      if used.has(b.kind) {
+        return failure(self.source, Fault(b.at, "`{b.kind}` is an attribute and a block here, and JSON has a name only once"))
+      }
+      kinds.add(b.kind, b)
+    }
+    for i in 0..kinds.names.len() {
+      self.key(kinds.names[i], first, level + 1)
+      self.blocks(kinds.blocks[i], 0, level + 1)?
+      first = false
+    }
+    self.line(level)
+    self.put("}")
+  }
+
+  private var fn key(self, name: String, first: Bool, level: Int) {
+    self.put(first ? "" : ",")
+    self.line(level)
+    self.put("{quoted(name)}: ")
+  }
+
+  // Blocks that are alike up to the label at this place: an object with their names, or
+  // the bodies.
+  private var fn blocks(self, all: List[tree.Block], at: Int, level: Int) -> ! {
+    if at < all[0].labels.len() {
+      self.put("\{")
+      var alike = Groups()
+      for b in all {
+        if b.labels.len() != all[0].labels.len() {
+          return failure(self.source, Fault(b.at, "the blocks `{b.kind}` don't all have the same number of labels, which JSON can't say"))
+        }
+        alike.add(b.labels[at].text, b)
+      }
+      for i in 0..alike.names.len() {
+        self.key(alike.names[i], i == 0, level + 1)
+        self.blocks(alike.blocks[i], at + 1, level + 1)?
+      }
+      self.line(level)
+      self.put("}")
+      return
+    }
+
+    if all.len() == 1 {
+      return self.body(all[0].body, level)
+    }
+    self.put("[")
+    for i in 0..all.len() {
+      self.put(i > 0 ? "," : "")
+      self.line(level + 1)
+      self.body(all[i].body, level + 1)?
+    }
+    self.line(level)
+    self.put("]")
+  }
+
+  private var fn value(self, node: Node, level: Int) {
+    match node {
+      Literal(_, v) -> self.put(match v {
+        Text(s) -> quoted(plain(s))
+        _ -> to_json(v)
+      })
+      Negative(_, of) -> match of {
+        Literal(_, v) -> self.put(match v.digits() {
+          some(digits) -> "-{digits}"
+          none -> quoted(self.template(node))
+        })
+        _ -> self.put(quoted(self.template(node)))
+      }
+      Items(_, items) -> {
+        self.put("[")
+        for i in 0..items.len() {
+          self.put(i > 0 ? ", " : "")
+          self.value(items[i], level)
+        }
+        self.put("]")
+      }
+      Pairs(_, keys, items) -> {
+        self.put("\{")
+        for i in 0..keys.len() {
+          self.key(self.name(keys[i]), i == 0, level + 1)
+          self.value(items[i], level + 1)
+        }
+        if keys.len() > 0 {
+          self.line(level)
+        }
+        self.put("}")
+      }
+      _ -> self.put(quoted(self.template(node)))
+    }
+  }
+
+  private fn name(self, key: Node) -> String {
+    match key {
+      Key(_, name) -> plain(name)
+      _ -> self.template(key)
+    }
+  }
+
+  // A node as a part of a template.
+  private fn template(self, node: Node) -> String {
+    match node {
+      Literal(_, v) -> plain(v.text() ?? to_json(v))
+      Template(_, parts) -> {
+        var out: List[String] = []
+        for part in parts {
+          out.push(self.template(part))
+        }
+        out.join("")
+      }
+      Wrap(_, of) -> self.template(of)
+      TextIf(_, when, yes, no) -> {
+        let other = self.template(no)
+        "%\{ if {self.cut(piece_of(when))} }{self.template(yes)}{other == "" ? "" : "%\{ else }{other}"}%\{ endif }"
+      }
+      TextFor(at, of, _, each) -> {
+        // `for k, v in ` isn't in the tree, and stands before the list.
+        let head = self.source.text.slice(from_of(at) + 2, from_of(piece_of(of)))
+        let names = head.starts_with("~") ? head.slice(1, head.len()) : head
+        "%\{ {names.trim()} {self.cut(piece_of(of))} }{self.template(each)}%\{ endfor }"
+      }
+      _ -> "$\{{self.cut(piece_of(node))}}"
+    }
+  }
+
+  fn done(self) -> String {
+    self.parts.join("") + "\n"
+  }
+}
+
+// A text without parts of a template.
+private fn plain(s: String) -> String {
+  s.replace("$\{", "$$\{").replace("%\{", "%%\{")
+}
+
+fn json_file(from: Source, body: tree.Body) -> String! {
+  var out = JsonFile(from)
+  out.body(body, 0)?
+  out.done()
+}

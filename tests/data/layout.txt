@@ -1,0 +1,377 @@
+a=1
+bb   =   2
+
+ccc=3
+====
+"a  = 1\nbb = 2\n\nccc = 3"
+----
+cafe "plateau"{
+seats=24
+  address   {
+street="rue Rachel"
+   }
+}
+====
+"cafe \"plateau\" {\n  seats = 24\n  address {\n    street = \"rue Rachel\"\n  }\n}"
+----
+a = [1,2,3]
+b=[
+1,
+  2,
+     3
+]
+c = {
+a=1
+bb = 2 # two
+ccc   =  3    # three
+}
+====
+"a = [1, 2, 3]\nb = [\n  1,\n  2,\n  3\n]\nc = {\n  a   = 1\n  bb  = 2 # two\n  ccc = 3 # three\n}"
+----
+a = 1 # one
+bbbb = 2 // two
+c = 3 /* three */
+# alone
+     # and moved
+d = 4
+====
+"a    = 1 # one\nbbbb = 2 // two\nc    = 3 /* three */\n# alone\n# and moved\nd = 4"
+----
+a=max( 1,2 , 3 )
+b = - 1
+c = 1-1
+d = 1 - -1
+e = !  true
+f = a==b&&c!=d||e<=f
+g = x?1:2
+h = x ? - 1 : 2
+i = [for x in[1,2]:x if x>1]
+j = {for k,v in m:k=>v...}
+k = foo[ 0 ] . bar [*] . baz
+l = a.*.b
+m = f(x...)
+n = provider::aws::f( 1 )
+o = (1+2)*3
+====
+"a = max(1, 2, 3)\nb = -1\nc = 1 - 1\nd = 1 - -1\ne = !true\nf = a == b && c != d || e <= f\ng = x ? 1 : 2\nh = x ? -1 : 2\ni = [for x in [1, 2] : x if x > 1]\nj = { for k, v in m : k => v... }\nk = foo[0].bar[*].baz\nl = a.*.b\nm = f(x...)\nn = provider::aws::f(1)\no = (1 + 2) * 3"
+----
+a = "x${ b }y%{ if  c }z%{else}w%{ endif}"
+b = "${b}"
+c = "${  {a=1}  }"
+d = "${a}${b}"
+e = "${~ a ~}"
+f = "%{ if c}x%{endif}"
+g = "${foo("${bar}")}"
+h = "${"x"}"
+====
+"a = \"x${b}y%{if c}z%{else}w%{endif}\"\nb = \"${b}\"\nc = \"${ { a = 1 } }\"\nd = \"${a}${b}\"\ne = \"${~a~}\"\nf = \"%{if c}x%{endif}\"\ng = \"${foo(\"${bar}\")}\"\nh = \"${\"x\"}\""
+----
+a = <<EOT
+  hello ${ name }
+     EOT
+b = <<-EOT
+    x
+  EOT
+cafe {
+a = <<-EOT
+   x
+      y
+   EOT
+bbbb = 1
+}
+====
+"a = <<EOT\n  hello ${name}\n     EOT\nb = <<-EOT\n    x\n  EOT\ncafe {\n  a    = <<-EOT\n   x\n      y\n   EOT\n  bbbb = 1\n}"
+----
+a = foo(<<EOT
+x
+EOT
+, 1)
+b = [<<EOT
+x
+EOT
+]
+====
+"a = foo(<<EOT\nx\nEOT\n, 1)\nb = [<<EOT\nx\nEOT\n]"
+----
+resource aws_instance "web" {}
+resource   "aws" web   {
+}
+resource /* x */ "a" // hi
+====
+error: line 4, column 27: here goes a label in quotes, or the `{` of the block `resource`, not the end of the text
+----
+resource /* x */ "a" /* y */ "b" { }
+====
+"resource /* x */ \"a\" /* y */ \"b\" {}"
+----
+variable "x" { type = list }
+variable "y" {
+  type = "string"
+}
+variable "z" {
+  type = "map"
+  default = "${ {} }"
+}
+variable "w" {
+  type = "list"
+  b = "list"
+}
+variable "v" {
+ type = map
+ x = list
+}
+type = list
+====
+"variable \"x\" { type = list }\nvariable \"y\" {\n  type = \"string\"\n}\nvariable \"z\" {\n  type    = \"map\"\n  default = \"${ {} }\"\n}\nvariable \"w\" {\n  type = \"list\"\n  b    = \"list\"\n}\nvariable \"v\" {\n  type = map\n  x    = list\n}\ntype = list"
+----
+a = "${
+  foo
+}"
+b = "${
+  x ? 1 :
+  2
+}"
+c = "${(
+  x ? 1 :
+  2
+)}"
+====
+"a = \"${\n  foo\n}\"\nb = \"${\n  x ? 1 :\n  2\n}\"\nc = \"${(\n  x ? 1 :\n  2\n)}\""
+----
+a = {
+  b = [{
+    c = 1
+  }, {
+    d = 2
+  }]
+}
+====
+"a = {\n  b = [{\n    c = 1\n    }, {\n    d = 2\n  }]\n}"
+----
+a = foo({
+b = 1
+}, [
+2
+])
+====
+"a = foo({\n  b = 1\n  }, [\n  2\n])"
+----
+a = {b=1,c=2}
+d = {}
+e = { }
+f = []
+g = [ ]
+h = {b=1
+c=2}
+====
+"a = { b = 1, c = 2 }\nd = {}\ne = {}\nf = []\ng = []\nh = { b = 1\nc = 2 }"
+----
+
+  
+
+a = 1
+
+
+b = 2
+   
+====
+"\n\n\na = 1\n\n\nb = 2\n"
+----
+é = 1
+abc = 2 # x
+"b" "c" = 1
+====
+error: line 3, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `"`: a name has no quotes
+----
+été = "ça" # x
+abcde = 2 # x
+====
+"été   = \"ça\" # x\nabcde = 2    # x"
+----
+a = 1
+  b {
+      c = 1 }
+d = 2
+====
+error: line 3, column 13: a value ends its line, and here follows `}`
+line 2, column 5: this `{` is never closed: the block `b` needs a `}`
+----
+b { c = 1 }
+b {c=1}
+b { }
+b {
+}
+====
+"b { c = 1 }\nb { c = 1 }\nb {}\nb {\n}"
+----
+locals {
+  a = 1
+  # comment
+  bb = 2
+
+  ccc = {
+    x = 1
+  }
+  dddd = 4
+  e = "a" # c1
+  f = [
+    1, # one
+    22,  # two
+  ]
+}
+====
+"locals {\n  a = 1\n  # comment\n  bb = 2\n\n  ccc = {\n    x = 1\n  }\n  dddd = 4\n  e    = \"a\" # c1\n  f = [\n    1,  # one\n    22, # two\n  ]\n}"
+----
+a = 1	# tab
+	b = 2
+====
+"a = 1 # tab\nb = 2"
+----
+a = b.0.c
+a1 = b[0].c[1]
+c = 1.5e3
+d = 1 % 2
+e = a ? b : c ? d : e
+f = [ - 1, -a ]
+g = {
+"a b" = 1
+(x) = 2
+c : 3
+}
+====
+"a  = b.0.c\na1 = b[0].c[1]\nc  = 1.5e3\nd  = 1 % 2\ne  = a ? b : c ? d : e\nf  = [-1, -a]\ng = {\n  \"a b\" = 1\n  (x)   = 2\n  c : 3\n}"
+----
+a = f(1,
+  2,
+  3)
+b = (1 +
+2)
+c = 3
+====
+"a = f(1,\n  2,\n3)\nb = (1 +\n2)\nc = 3"
+----
+a = [
+  "a", "b",
+  # c
+  "d"
+]
+====
+"a = [\n  \"a\", \"b\",\n  # c\n  \"d\"\n]"
+----
+a = "a"
+/* block
+   comment */
+b = 1
+  /* c */ c = 1
+====
+"a = \"a\"\n/* block\n   comment */\nb         = 1\n/* c */ c = 1"
+----
+a = in[0]
+b = [for in in [1]: in]
+====
+"a = in[0]\nb = [for in in [1] : in]"
+----
+a = <<-EOT
+  %{ for x in [1,2] ~}
+  ${x}
+  %{ endfor ~}
+EOT
+bb = 1
+====
+"a  = <<-EOT\n  %{for x in [1, 2]~}\n  ${x}\n  %{endfor~}\nEOT\nbb = 1"
+----
+a = { x = <<EOT
+hi
+EOT
+}
+bb = 1
+====
+"a = { x = <<EOT\nhi\nEOT\n}\nbb = 1"
+----
+a = 1 + -2
+b = 3 * -x
+c = a[-1]
+d = f(-1)
+e = {a = -1}
+f = a.b-c
+g = a-1
+h = 1/2
+====
+"a = 1 + -2\nb = 3 * -x\nc = a[-1]\nd = f(-1)\ne = { a = -1 }\nf = a.b-c\ng = a-1\nh = 1 / 2"
+----
+a = 1# x
+b = "x"# y
+====
+"a = 1   # x\nb = \"x\" # y"
+----
+a = "${foo # c
+}"
+====
+"a = \"${foo # c\n}\""
+----
+b "a" "b" { # comment
+ x = 1 # y
+} # end
+c { # z
+}
+====
+"b \"a\" \"b\" { # comment\n  x = 1     # y\n}           # end\nc {         # z\n}"
+----
+a = [
+{
+x = 1
+},
+{ x = 2 }
+]
+====
+"a = [\n  {\n    x = 1\n  },\n  { x = 2 }\n]"
+----
+a = {
+  "x" = 1, y = 2
+  zzz = 3
+}
+====
+"a = {\n  \"x\" = 1, y = 2\n  zzz = 3\n}"
+----
+a = var.x == null ? [] : [1]
+b = a["x"]["y"]
+c = "a" == "b"
+d = [[1,2],[3]]
+e = {a={b=1}}
+f = ((1))
+g = f()[0]
+h = {a=1}["a"]
+i = "x"[0]
+j = [1][0]
+k = f({a=1})
+l = f([1])
+m = "${f({a=1})}x"
+n = "${[1]}x"
+o = "a${{a=1}["a"]}"
+====
+"a = var.x == null ? [] : [1]\nb = a[\"x\"][\"y\"]\nc = \"a\" == \"b\"\nd = [[1, 2], [3]]\ne = { a = { b = 1 } }\nf = ((1))\ng = f()[0]\nh = { a = 1 }[\"a\"]\ni = \"x\" [0]\nj = [1][0]\nk = f({ a = 1 })\nl = f([1])\nm = \"${f({ a = 1 })}x\"\nn = \"${[1]}x\"\no = \"a${ { a = 1 }[\"a\"]}\""
+----
+a = f(1)...
+====
+error: line 1, column 9: a value ends its line, and here follows `.`
+----
+a = !b
+b = !!c
+c = -b[0]
+d = 1 - (2)
+e = (1) - 2
+f = [1] - 2
+g = "a" - 2
+h = a - 2 
+i = a ? -1 : -2
+j = a == -1
+k = a && -1
+l = a > -1
+m = 5 % -1
+====
+"a = !b\nb = !!c\nc = -b[0]\nd = 1 - (2)\ne = (1) - 2\nf = [1] - 2\ng = \"a\" - 2\nh = a - 2\ni = a ? -1 : -2\nj = a == -1\nk = a && -1\nl = a > -1\nm = 5 % -1"
+----
+a = $
+
+====
+error: line 1, column 5: here goes a value, not `$`

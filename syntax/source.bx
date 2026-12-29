@@ -1,0 +1,208 @@
+/*
+  A text, places in it, and what's wrong there.
+*/
+
+import syntax.letters.{letter_start}
+import text
+
+// A file: its name, for messages, and what is in it.
+type Source {
+  name: String = ""
+  text: String
+}
+
+// A line and a column, both from 1. A column is one letter as people see it.
+type Place {
+  line: Int
+  column: Int
+}
+
+/*
+  A piece of a text as one number: where it starts, and where it ends in the bits above.
+  Every node of a tree has one.
+*/
+let START = 4_294_967_295
+
+@inline
+fn span(from: Int, to: Int) -> Int {
+  from | to << 32
+}
+
+@inline
+fn from_of(piece: Int) -> Int {
+  piece & START
+}
+
+@inline
+fn to_of(piece: Int) -> Int {
+  piece >> 32
+}
+
+fn place_of(s: String, at: Int) -> Place {
+  let end = at < s.len() ? at : s.len()
+  var line = 1
+  var start = 0
+  for i in 0..end {
+    if s.byte(i) == 10 {
+      line++
+      start = i + 1
+    }
+  }
+  Place(line, 1 + text.grapheme_count(s.slice(start, end)))
+}
+
+// ================================================================ what's wrong
+
+// Something wrong, and the piece of the text that it's about.
+type Fault {
+  piece: Int
+  message: String
+}
+
+/*
+  Several faults as one failure. The message has a line for each. The fields have the first
+  one's `line`, `column` and `problem` (and `file`), how many there are (`count`), then
+  `line_2`, `column_2`, `problem_2` and so on.
+*/
+type Report {
+  // How many to say. The others are only counted.
+  most: Int = 20
+  private messages: List[String] = []
+  private fields: Map[String, String] = {}
+  private count: Int = 0
+
+  var fn add(self, source: Source, fault: Fault) {
+    self.count += 1
+    if self.count > self.most {
+      return
+    }
+    let place = place_of(source.text, from_of(fault.piece))
+    let file = source.name == "" ? "" : "{source.name}, "
+    let mark = self.count == 1 ? "" : "_{self.count}"
+    let message = brief(fault.message)
+    self.messages.push("{file}line {place.line}, column {place.column}: {message}")
+    self.fields["line" + mark] = "{place.line}"
+    self.fields["column" + mark] = "{place.column}"
+    self.fields["problem" + mark] = message
+    if source.name != "" {
+      self.fields["file" + mark] = source.name
+    }
+  }
+
+  // A failure that says its place already.
+  var fn add_error(self, e: Error) {
+    let more = (e.fields["count"] ?? "1").to_int() ?? 1
+    let lines = e.message.split("\n")
+    for i in 0..more {
+      self.count += 1
+      if self.count > self.most or i >= lines.len() {
+        continue
+      }
+      let from = i == 0 ? "" : "_{i + 1}"
+      let mark = self.count == 1 ? "" : "_{self.count}"
+      self.messages.push(lines[i])
+      for name in ["line", "column", "problem", "file"] {
+        match e.fields[name + from] {
+          some(is_there) -> self.fields[name + mark] = is_there
+          none -> {}
+        }
+      }
+    }
+  }
+
+  fn is_empty(self) -> Bool {
+    self.count == 0
+  }
+
+  fn failure(self) -> Error {
+    var fields = self.fields
+    fields["count"] = "{self.count}"
+    let others = self.count > self.most ? "\nand {self.count - self.most} more" : ""
+    Invalid(self.messages.join("\n") + others, fields)
+  }
+}
+
+// How long one message can get: a file can have a name of a megabyte.
+let LONGEST = 600
+
+private fn brief(message: String) -> String {
+  message.len() <= LONGEST ? message : message.slice(0, letter_start(message, LONGEST)) + "..."
+}
+
+fn failure(source: Source, fault: Fault) -> Error {
+  var report = Report()
+  report.add(source, fault)
+  report.failure()
+}
+
+// A failure with the lines it's about: see `explain` in hcl.bx.
+fn picture_of(s: String, e: Error) -> String {
+  let count = (e.fields["count"] ?? "0").to_int() ?? 0
+  let messages = e.message.split("\n")
+  let lines = s.split("\n")
+  var out: List[String] = []
+  for i in 0..messages.len() {
+    out.push(messages[i])
+    if i >= count {
+      continue
+    }
+    let mark = i == 0 ? "" : "_{i + 1}"
+    let line = (e.fields["line" + mark] ?? "").to_int() ?? 0
+    let column = (e.fields["column" + mark] ?? "").to_int() ?? 0
+    if line > 0 and line <= lines.len() {
+      out.push(picture(lines[line - 1], line, column))
+    }
+  }
+  out.join("\n")
+}
+
+private fn picture(line: String, number: Int, column: Int) -> String {
+  let margin = " ".repeat("{number}".len())
+  let shown = line.replace("\t", " ").trim_end()
+  "{margin} |\n{number} | {text.truncate(shown, 200)}\n{margin} | {" ".repeat(column > 200 ? 200 : column - 1)}^\n"
+}
+
+// ================================================================ words that look alike
+
+// The one of these names that looks most like `name`, or "" when none does.
+fn nearest(name: String, names: List[String]) -> String {
+  var best = ""
+  var least = name.len() < 2 ? 0 : name.len() < 6 ? 2 : 3
+  for n in names {
+    let d = distance(name.lower(), n.lower(), least)
+    if d < least and d < name.len() - 1 {
+      best = n
+      least = d
+    }
+  }
+  best
+}
+
+// `: did you mean "city"?`, or what else to say.
+fn did_you_mean(name: String, names: List[String], other: String) -> String {
+  let near = nearest(name, names)
+  near == "" ? other : ": did you mean `{near}`?"
+}
+
+// How many letters to add, remove or change to get from `a` to `b`, or more than `most`.
+private fn distance(a: String, b: String, most: Int) -> Int {
+  let gap = a.len() > b.len() ? a.len() - b.len() : b.len() - a.len()
+  if gap > most or a.len() > 64 {
+    return most + 1
+  }
+  var row: List[Int] = []
+  for j in 0..b.len() + 1 {
+    row.push(j)
+  }
+  for i in 0..a.len() {
+    var corner = row[0]
+    row[0] = i + 1
+    for j in 0..b.len() {
+      let change = corner + (a.byte(i) == b.byte(j) ? 0 : 1)
+      let other = (row[j] < row[j + 1] ? row[j] : row[j + 1]) + 1
+      corner = row[j + 1]
+      row[j + 1] = change < other ? change : other
+    }
+  }
+  row[b.len()]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "hcl",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "bignum": "github.com/binx-packages/bignum@0.1.0",
+    "ip": "github.com/binx-packages/ip@0.1.0",
+    "regex": "github.com/binx-packages/regex@0.1.1",
+    "text": "github.com/binx-packages/text@0.1.1"
+  }
+}

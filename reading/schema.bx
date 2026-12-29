@@ -1,0 +1,82 @@
+/*
+  What a program expects in a body: the names of its attributes, and its blocks with how
+  many labels. A file in JSON can't be read without one, as `\{"cafe": \{"plateau": ...}}`
+  says only there whether "cafe" is a block.
+*/
+
+type AttributeRule {
+  name: String
+  required: Bool
+}
+
+type BlockRule {
+  kind: String
+
+  // What each label is, for messages: ["type", "name"].
+  labels: List[String]
+}
+
+/*
+  Made step by step:
+
+    hcl.schema().required("city").optional("seats").block("cafe", ["name"])
+*/
+type Schema {
+  attributes: List[AttributeRule] = []
+  blocks: List[BlockRule] = []
+
+  // An attribute that must be there.
+  fn required(self, name: String) -> Schema {
+    var out = self
+    out.attributes.push(AttributeRule(name, true))
+    out
+  }
+
+  // An attribute that can be there.
+  fn optional(self, name: String) -> Schema {
+    var out = self
+    out.attributes.push(AttributeRule(name, false))
+    out
+  }
+
+  // Blocks of a kind, any number of them, with a name for each of their labels.
+  fn block(self, kind: String, labels: List[String]) -> Schema {
+    var out = self
+    out.blocks.push(BlockRule(kind, labels))
+    out
+  }
+
+  fn block_rule(self, kind: String) -> BlockRule? {
+    for rule in self.blocks {
+      if rule.kind == kind {
+        return rule
+      }
+    }
+    none
+  }
+
+  fn has_attribute(self, name: String) -> Bool {
+    for rule in self.attributes {
+      if rule.name == name {
+        return true
+      }
+    }
+    false
+  }
+
+  fn names(self) -> List[String] {
+    var out: List[String] = []
+    for rule in self.attributes {
+      out.push(rule.name)
+    }
+    out
+  }
+
+  fn kinds(self) -> List[String] {
+    var out: List[String] = []
+    for rule in self.blocks {
+      out.push(rule.kind)
+    }
+    out
+  }
+}

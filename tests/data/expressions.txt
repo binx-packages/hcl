@@ -1,0 +1,281 @@
+0.1+0.2 ⇒ 0.3
+0.1+0.2 == 0.3 ⇒ true
+1.1*3 ⇒ 3.3
+4.35*100 ⇒ 435
+1/3 ⇒ 0.33333333333333333333333333333333333333
+10/4 ⇒ 2.5
+1/3*3 ⇒ 1
+2.5e3 ⇒ 2500
+1e400 ⇒ 1000000000000000000000000000000000000000
+123456789012345678901234567890 + 1 ⇒ 123456789012345678901234567891
+7 % 3 ⇒ 1
+-7 % 3 ⇒ -1
+7.5 % 2 ⇒ 1.5
+"${1.10}" ⇒ 1.1
+true ? 1 : "a" ⇒ "1"
+true ? [1] : ["a"] ⇒ ["1"]
+true ? {a=1} : {b=2} ⇒ map(number){"a":1}
+true ? {a=1} : {a="x"} ⇒ {"a":"1"}
+true ? [1,2] : [1] ⇒ list(number)[1,2]
+false ? null : 5 ⇒ 5
+later == "a" ⇒ unknown(bool)
+later == null ⇒ unknown(bool)
+later_number + 1 ⇒ unknown(number)
+"a${later}b" ⇒ unknown(string)
+anything.foo ⇒ unknown(any)
+anything[0] ⇒ unknown(any)
+[for x in list: x] ⇒ ["a","b"]
+[for k, x in set: "${k}${x}"] ⇒ ["aa","bb"]
+{for x in list: x => upper(x)} ⇒ {"a":"A","b":"B"}
+list[2] ⇒ error: line 1, column 6: there's no item 2: the list has 2, and the last is 1
+list["0"] ⇒ "a"
+list[1.5] ⇒ error: line 1, column 6: the place of an item is a whole number, not 1.5
+map.a ⇒ "x"
+map.b ⇒ "y"
+map["z"] ⇒ error: line 1, column 5: there's no element `z` here: there is a, b
+{a=1}.b ⇒ error: line 1, column 1: there's no attribute `b` here: there is a
+[1,2].0 ⇒ 1
+list.* ⇒ list(string)["a","b"]
+list[*].x ⇒ error: line 1, column 1: this is a string, which has no `x`
+null.* ⇒ []
+5.* ⇒ [5]
+"abc"[*] ⇒ ["abc"]
+"1" == 1 ⇒ false
+1 == true ⇒ false
+"5" + 3 ⇒ 8
+"x" + 3 ⇒ error: line 1, column 1: `+` needs a number here, and this is a string that says none
+!"true" ⇒ false
+-"3" ⇒ -3
+true && "false" ⇒ false
+unknownfn(1) ⇒ error: line 1, column 1: there's no function `unknownfn`
+upper(null) ⇒ error: line 1, column 7: `upper` can't take null for `string`
+upper([1]) ⇒ error: line 1, column 7: `upper` can't take this for `string`: a string is required
+max(1, 2, 3...) ⇒ error: line 1, column 11: `...` takes a list apart, and this is a number
+max([1,2]...) ⇒ 2
+{for x in ["a","a"]: x => 1} ⇒ error: line 1, column 22: the key `a` comes twice: add `...` after the value to get a list of all with that key
+{for x in ["a","a"]: x => 1...} ⇒ {"a":[1,1]}
+[for x in 5: x] ⇒ error: line 1, column 11: a `for` goes through a list, a set, a map or an object, not a number
+[for x in null: x] ⇒ error: line 1, column 11: a `for` can't go through null
+[1, 2] == [1, 2] ⇒ true
+list == ["a","b"] ⇒ false
+{a=1} == {a=1} ⇒ true
+"a" < "b" ⇒ error: line 1, column 1: `<` needs a number here, and this is a string that says none
+null + 1 ⇒ error: line 1, column 1: `+` needs a number here, and this is null
+nosuch ⇒ error: line 1, column 1: there's no variable `nosuch`
+later_list[0] ⇒ unknown(string)
+later_list[*].x ⇒ error: line 1, column 1: this is a string, which has no `x`
+[for x in later_list: x] ⇒ unknown(any)
+later ? 1 : 2 ⇒ unknown(number)
+later_number == 1 ? 1 : "b" ⇒ unknown(string)
+concat(["a"], [1]) ⇒ ["a",1]
+format("%s-%d-%v", "a", 5, [1]) ⇒ "a-5-[1]"
+"%{ if true }a%{ else }b%{ endif }" ⇒ "a"
+"%{ for x in ["a","b"] ~} ${x} %{ endfor ~} z" ⇒ "a b z"
+"\u00e9\U0001F600" ⇒ "é😀"
+"\q" ⇒ error: line 1, column 2: there's no `\q`: a backslash goes before n, t, r, ", \, u or U, and `\\` is a backslash
+1.5.6 ⇒ error: line 1, column 5: this is a number, which has no items
+list.0 ⇒ "a"
+foo-bar ⇒ error: line 1, column 1: there's no variable `foo-bar`
+{"a": 1, b = 2} ⇒ {"a":1,"b":2}
+{(1) = 2} ⇒ {"1":2}
+{1 = 2} ⇒ {"1":2}
+{a.b = 2} ⇒ error: line 1, column 2: is this key a text or a variable? Write it in quotes, or between `(` and `)`
+(1 ⇒ error: line 1, column 1: this `(` is never closed
+) ⇒ error: line 1, column 1: here goes a value, not `)`
+"${"a"}" ⇒ "a"
+"a${"b"}c" ⇒ "abc"
+"${"${1}"}" ⇒ 1
+"$${" ⇒ "${"
+"$$${1}" ⇒ "$${1}"
+"%%%{ if true }x%{ endif }" ⇒ error: line 1, column 17: this `endif` has nothing to close: its `if` is missing
+"$" ⇒ "$"
+"$$" ⇒ "$$"
+"a$" ⇒ "a$"
+"$x{1}" ⇒ "$x{1}"
+"${ 1 }}" ⇒ "1}"
+"}" ⇒ "}"
+"{}" ⇒ "{}"
+"%{if true}x%{endif}" ⇒ "x"
+"%{~if true~} x %{~endif~}" ⇒ "x"
+"%{ if true && false }x%{ else }y%{ endif }" ⇒ "y"
+"%{ for x in [] }x%{ endfor }" ⇒ ""
+"%{ for x in {} }x%{ endfor }" ⇒ ""
+"%{ for x in null }x%{ endfor }" ⇒ error: line 1, column 14: a `for` can't go through null
+"%{ if null }x%{ endif }" ⇒ error: line 1, column 8: the `if` of a template is null here: it must be true or false
+"%{ if "true" }x%{ endif }" ⇒ "x"
+[for x in ["a"]: [for y in ["b"]: "${x}${y}"]] ⇒ [["ab"]]
+[for x in ["a"]: [for x in ["b"]: x]] ⇒ [["b"]]
+{for x in [1,2]: x => x if x == 1} ⇒ {"1":1}
+{for x in [1,2]: x => x... if x == 1} ⇒ {"1":[1]}
+[for k, v in {b=1,a=2}: "${k}${v}"] ⇒ ["a2","b1"]
+[for x in "abc": x] ⇒ error: line 1, column 11: a `for` goes through a list, a set, a map or an object, not a string
+{for x in [null]: x => 1} ⇒ error: line 1, column 19: a key can't be null
+{for x in [[1]]: x => 1} ⇒ error: line 1, column 18: a key is a text, not a list
+[for x in [1]: x if "true"] ⇒ [1]
+[for x in [1]: x if null] ⇒ error: line 1, column 21: the `if` of a `for` is null here: it must be true or false
+[for x in [1]: x if 1] ⇒ error: line 1, column 21: the `if` of a `for` is true or false, not a number
+[1,2,3][1] ⇒ 2
+[1,2,3][-1] ⇒ error: line 1, column 9: the first item is 0, and there's none at -1
+[1,2,3]["1"] ⇒ 2
+[1,2,3]["a"] ⇒ error: line 1, column 9: the items of a list have numbers, from 0, and this is a string
+[1,2,3][null] ⇒ error: line 1, column 9: null can't be the place of an item
+{a=1}[1] ⇒ error: line 1, column 7: there's no attribute `1` here: there is a
+{"1"=1}[1] ⇒ 1
+{a=1}[null] ⇒ error: line 1, column 7: null can't be the place of an item
+"abc"[0] ⇒ error: line 1, column 7: this is a string, which has no items
+null.a ⇒ error: line 1, column 1: this is null, so it has no `a`
+null[0] ⇒ error: line 1, column 6: this is null, so it has no items
+5.a ⇒ error: line 1, column 1: this is a number, which has no `a`
+[1].a ⇒ error: line 1, column 1: this is a list, which has no `a`: take one item with `[0]`, or `a` of each with `[*].a`
+[{a=1}].a ⇒ error: line 1, column 1: this is a list, which has no `a`: take one item with `[0]`, or `a` of each with `[*].a`
+{a={b=1}}.a.b ⇒ 1
+[[1]].* ⇒ [[1]]
+[{a=1}].*.a ⇒ [1]
+{a=1}.*.a ⇒ [1]
+{a=1}[*].a ⇒ [1]
+[null].*.a ⇒ error: line 1, column 1: this is null, so it has no `a`
+[null,{a=1}][*].a ⇒ error: line 1, column 1: this is null, so it has no `a`
+[][*].a ⇒ []
+1 / 0 ⇒ error: line 1, column 1: this divides by zero
+0 / 0 ⇒ error: line 1, column 1: this divides by zero
+1 % 0 ⇒ error: line 1, column 1: this divides by zero
+5 % -3 ⇒ 2
+-5 / 2 ⇒ -2.5
+2 * "3" ⇒ 6
+1 + true ⇒ error: line 1, column 5: `+` needs a number here, and this is true or false
+!1 ⇒ error: line 1, column 2: what stands after `!` is true or false, not a number
+-true ⇒ error: line 1, column 2: `-` needs a number here, and this is true or false
+true == "true" ⇒ false
+null == null ⇒ true
+null == 1 ⇒ false
+"a" == null ⇒ false
+[] == [] ⇒ true
+{} == {} ⇒ true
+[] == {} ⇒ false
+1 == 1.0 ⇒ true
+1 != 2 ⇒ true
+1 >= 1 ⇒ true
+null > 1 ⇒ error: line 1, column 1: `>` needs a number here, and this is null
+null && true ⇒ false
+true || null ⇒ true
+false && nosuch ⇒ false
+true || nosuch ⇒ true
+"é" == "é" ⇒ true
+9007199254740993 + 1 ⇒ 9007199254740994
+9223372036854775807 + 1 ⇒ 9223372036854775808
+9223372036854775807 * 9223372036854775807 ⇒ 85070591730234615847396907784232501249
+-9223372036854775808 ⇒ -9223372036854775808
+-9223372036854775808 - 1 ⇒ -9223372036854775809
+0.1 * 3 ⇒ 0.3
+1.10 ⇒ 1.1
+100000000000000000000.5 + 1 ⇒ 100000000000000000001.5
+true ? "a" : 1 ⇒ "a"
+true ? null : 1 ⇒ null(number)
+true ? [] : [1] ⇒ list(number)[]
+true ? [] : {} ⇒ error: line 1, column 13: both sides of a `? :` must be of one type, and here are a list and an object
+true ? {} : {a=1} ⇒ map(number){}
+true ? {a=1,b="x"} : {a=2} ⇒ map(string){"a":"1","b":"x"}
+true ? {a=1,b=[1]} : {a=2} ⇒ error: line 1, column 22: both sides of a `? :` must be of one type, and here are an object and an object
+true ? 1 : true ⇒ error: line 1, column 12: both sides of a `? :` must be of one type, and here are a number and true or false
+true ? 1 : [1] ⇒ error: line 1, column 12: both sides of a `? :` must be of one type, and here are a number and a list
+true ? ["a", 1] : ["b"] ⇒ list(string)["a","1"]
+true ? list : ["c"] ⇒ list(string)["a","b"]
+true ? ["c"] : list ⇒ list(string)["c"]
+true ? set : list ⇒ list(string)["a","b"]
+true ? list : set ⇒ list(string)["a","b"]
+true ? map : {z=1} ⇒ map(string){"a":"x","b":"y"}
+true ? {z=1} : map ⇒ map(string){"z":"1"}
+true ? set : ["z"] ⇒ set(string)["a","b"]
+null ? 1 : 2 ⇒ error: line 1, column 1: what stands before a `?` is null here: it must be true or false
+"true" ? 1 : 2 ⇒ 1
+"yes" ? 1 : 2 ⇒ error: line 1, column 1: what stands before a `?` is true or false, not a string
+true ? 1 : nosuch ⇒ 1
+false ? 1 : nosuch ⇒ error: line 1, column 13: there's no variable `nosuch`
+true ? "1" : nosuch ⇒ "1"
+nosuch ? 1 : 2 ⇒ error: line 1, column 1: there's no variable `nosuch`
+later == "a" ? "x" : "y" ⇒ unknown(string)
+anything ? 1 : 2 ⇒ unknown(number)
+later + 1 ⇒ unknown(number)
+later_number > 1 ⇒ unknown(bool)
+later && true ⇒ unknown(bool)
+!later ⇒ unknown(bool)
+-later_number ⇒ unknown(number)
+"${later}" ⇒ unknown(string)
+"${later_number}" ⇒ unknown(number)
+anything ⇒ unknown(any)
+anything.a.b ⇒ unknown(any)
+anything[*].a ⇒ unknown(any)
+anything.* ⇒ unknown(any)
+[for x in anything: x] ⇒ unknown(any)
+{for x in anything: x => 1} ⇒ unknown(any)
+{(later) = 1} ⇒ unknown(any)
+{for x in ["a"]: later => x} ⇒ unknown(any)
+[for x in ["a"]: x if later == "a"] ⇒ unknown(any)
+later[0] ⇒ error: line 1, column 7: this is a string, which has no items
+later_list[later_number] ⇒ unknown(string)
+map[later] ⇒ unknown(string)
+[1,2][later_number] ⇒ unknown(any)
+{a=1}[later] ⇒ unknown(any)
+later_list[*] ⇒ unknown(list(string))
+later_list.*.a ⇒ error: line 1, column 1: this is a string, which has no `a`
+max(later_number, 1) ⇒ unknown(number)
+upper(later) ⇒ unknown(string)
+upper(anything) ⇒ unknown(string)
+length(later_list) ⇒ unknown(number)
+length(later) ⇒ unknown(number)
+length(anything) ⇒ unknown(number)
+length("abc") ⇒ 3
+length([1,later_number]) ⇒ 2
+concat(later_list, ["a"]) ⇒ unknown(any)
+list == later_list ⇒ unknown(bool)
+[later] == ["a"] ⇒ unknown(bool)
+[1, later] == [2, "a"] ⇒ false
+"${list}" ⇒ list(string)["a","b"]
+"${{}}" ⇒ {}
+upper(["a"]...) ⇒ "A"
+upper("a", "b") ⇒ error: line 1, column 1: `upper(string)` takes 1 argument, and got 2
+upper() ⇒ error: line 1, column 1: `upper(string)` needs 1 argument, and got 0
+max(later_list...) ⇒ unknown(number)
+upper(null...) ⇒ error: line 1, column 7: `...` takes a list apart, and this is null
+upper(later...) ⇒ error: line 1, column 7: `...` takes a list apart, and this is a string
+{a=1,"b"=2,(upper("c"))=3} ⇒ {"C":3,"a":1,"b":2}
+{null = 1} ⇒ {"null":1}
+{(null) = 1} ⇒ error: line 1, column 2: a key can't be null
+{([1]) = 1} ⇒ error: line 1, column 2: a key is a text, not a list
+{1.5 = 1} ⇒ {"1.5":1}
+{true = 1} ⇒ {"true":1}
+{(true) = 1} ⇒ {"true":1}
+null || true ⇒ true
+true && null ⇒ false
+null && null ⇒ false
+null || false ⇒ error: line 1, column 1: `||` needs true or false on both sides, and one is null
+false || null ⇒ error: line 1, column 1: `||` needs true or false on both sides, and one is null
+!null ⇒ error: line 1, column 1: `!` needs true or false, and this is null
+-null ⇒ error: line 1, column 2: `-` needs a number here, and this is null
+null && later ⇒ false
+false && later ⇒ false
+true || later ⇒ true
+later || true ⇒ true
+later && false ⇒ false
+"a" && true ⇒ error: line 1, column 1: each side of `&&` is true or false, not a string
+true && "a" ⇒ error: line 1, column 9: each side of `&&` is true or false, not a string
+1 && true ⇒ error: line 1, column 1: each side of `&&` is true or false, not a number
+false && 1 ⇒ error: line 1, column 10: each side of `&&` is true or false, not a number
+null == later ⇒ unknown(bool)
+{a=later} == {a=1} ⇒ false
+{a=later} == {b=1} ⇒ false
+later == 1 ⇒ false
+later == [1] ⇒ false
+[later] == [1] ⇒ false
+[later, 1] == ["a", 2] ⇒ false
+{a=anything} == {a=1} ⇒ unknown(bool)
+anything == 1 ⇒ unknown(bool)
+list == later ⇒ false
+later_number == 1 ⇒ unknown(bool)
+later != 1 ⇒ true
+"${null}" ⇒ null(any)
+"a${anything}" ⇒ unknown(string)
+"a${later}" ⇒ unknown(string)
+[for i, x in [5]: i] ⇒ [0]
+list == set ⇒ false
+{a="x"} == map ⇒ false

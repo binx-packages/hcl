@@ -1,0 +1,333 @@
+## one of your types
+city  = "Montreal"
+taxes = 14.975
+notes = <<-EOT
+  Closed on
+    Monday
+EOT
+hours = {
+  monday = "9-5"
+  "for"  = "x"
+  "a b"  = "$${x}"
+}
+cafe = [
+  {
+    name  = "plateau"
+    seats = 24
+    tags  = ["old", "nice"]
+    note  = "good"
+  },
+  {
+    name  = "laval"
+    seats = 8
+    tags  = []
+    note  = null
+  },
+]
+zones = {
+  n = {
+    name  = "north"
+    seats = 1
+    tags  = []
+    note  = null
+  }
+}
+
+## with blocks
+city  = "Montreal"
+taxes = 14.975
+notes = <<-EOT
+  Closed on
+    Monday
+EOT
+hours = {
+  monday = "9-5"
+  "for"  = "x"
+  "a b"  = "$${x}"
+}
+
+cafe "plateau" {
+  seats = 24
+  tags  = ["old", "nice"]
+  note  = "good"
+}
+
+cafe "laval" {
+  seats = 8
+  tags  = []
+}
+
+zones "n" {
+  name  = "north"
+  seats = 1
+  tags  = []
+}
+
+## with blocks and four spaces
+city  = "Montreal"
+taxes = 14.975
+notes = <<-EOT
+    Closed on
+      Monday
+EOT
+hours = {
+    monday = "9-5"
+    "for"  = "x"
+    "a b"  = "$${x}"
+}
+
+cafe "plateau" {
+    seats = 24
+    tags  = ["old", "nice"]
+    note  = "good"
+}
+
+cafe "laval" {
+    seats = 8
+    tags  = []
+}
+
+zones "n" {
+    name  = "north"
+    seats = 1
+    tags  = []
+}
+
+## without spaces
+city  = "Montreal"
+taxes = 14.975
+notes = <<-EOT
+Closed on
+  Monday
+EOT
+hours = {
+monday = "9-5"
+"for"  = "x"
+"a b"  = "$${x}"
+}
+
+cafe "plateau" {
+seats = 24
+tags  = ["old", "nice"]
+note  = "good"
+}
+
+cafe "laval" {
+seats = 8
+tags  = []
+}
+
+zones "n" {
+name  = "north"
+seats = 1
+tags  = []
+}
+
+## without long texts, with templates
+city  = "Montreal"
+taxes = 14.975
+notes = "Closed on\n  Monday\n"
+hours = {
+  monday = "9-5"
+  "for"  = "x"
+  "a b"  = "${x}"
+}
+cafe = [
+  {
+    name  = "plateau"
+    seats = 24
+    tags  = ["old", "nice"]
+    note  = "good"
+  },
+  {
+    name  = "laval"
+    seats = 8
+    tags  = []
+    note  = null
+  },
+]
+zones = {
+  n = {
+    name  = "north"
+    seats = 1
+    tags  = []
+    note  = null
+  }
+}
+
+## a Map
+b = 2
+a = 1
+
+## a Map with blocks
+host "web" "a" {
+  x = 1
+}
+
+host "web" "b" {
+  x = 2
+}
+
+## nothing
+
+## a long list
+words = ["a", "very", "long", "name", "of", "a", "street", "in", "the", "city"]
+
+## a list in a list
+words = [
+  ["a", "very", "long", "name", "of", "a", "street", "in", "the", "city"],
+  ["a", "very", "long", "name", "of", "a", "street", "in", "the", "city"],
+]
+
+## a narrow list
+words = [
+  1,
+  2,
+  3,
+]
+
+## objects in a list
+cafes = [
+  {
+    a = 1
+  },
+  {
+    a = 2
+  },
+]
+
+## empty ones in lists
+cafes = [
+  [
+    {
+      a = [0]
+    },
+  ],
+  [],
+]
+
+## a long text with every line indented
+t = <<EOT
+  a
+  b
+EOT
+
+## a long text with the closing word in it
+t = <<-EOT__
+  EOT
+  EOT_
+EOT__
+
+## a long text with an empty line
+t = <<-EOT
+  a
+
+  b $${c} %%{d}
+EOT
+
+## the same as a template
+t = <<-EOT
+  a
+
+  b ${c}
+EOT
+
+## a text with a letter that nobody sees
+t = "a\u0000\n"
+u = "\u200bb\u00a0c\n"
+v = "😀\U000e0001é"
+w = "\t\r\"\\\n$${ %%{ $ %"
+
+## a number
+error: a body has names: give one of your types, or a Map
+
+## a bad name
+error: `a b` can't be the name of an attribute: a name has letters, digits, `_` and `-`
+
+## a bad name of a block
+error: `a b` can't be the name of a block: a name has letters, digits, `_` and `-`
+
+## a block that is a list of numbers
+error: `cafe` is a block, so it needs fields
+
+## a field that is no block
+cafe = 1
+
+## a label that isn't there
+error: a block `cafe` needs `nosuch` for its label, and it must be a text
+
+## a label that is no text
+error: a block `cafe` needs `seats` for its label, and it must be a text
+
+## a block in a block with a bad name
+error: `a b` can't be the name of an attribute: a name has letters, digits, `_` and `-`
+
+## write_value
+[1, 2]
+## write_value of an object
+{
+  "a b" = 1
+  c     = 2
+}
+## to_json
+{
+  "a": "x${var.b}y\n",
+  "b": "${var.x ? 1 : 2}",
+  "c": "%{ if a }x%{ else }y%{ endif }%{ if a }x%{ endif }%{ for k, v in m }${k} %{ endfor }",
+  "d": {
+    "x": 1,
+    "${(y)}": "z$${",
+    "q": [1, 2.5, null],
+    "${z}": true,
+    "e": {}
+  },
+  "n": -5,
+  "m": "${-x}",
+  "o": "${x}",
+  "p": "${- (5)}",
+  "cafe": {
+    "plateau": {
+      "seats": 1
+    },
+    "laval": {}
+  },
+  "host": {
+    "web": {
+      "a": {},
+      "b": {}
+    },
+    "db": {
+      "a": {}
+    }
+  },
+  "rule": [
+    {
+      "p": 1
+    },
+    {
+      "p": "hi ${x}\n  there\n"
+    }
+  ],
+  "only": {}
+}
+
+## to_json of nothing
+{}
+
+## to_json of a mistake
+error: line 1, column 5: here goes a value, not the end of the text
+
+## to_json with a name twice
+error: line 2, column 1: `a` is an attribute and a block here, and JSON has a name only once
+
+## to_json with other labels
+error: line 3, column 1: the blocks `a` don't all have the same number of labels, which JSON can't say
+
+## to_json with a mistake inside
+error: line 3, column 2: `a` is an attribute and a block here, and JSON has a name only once
+
+## to_json with a mistake in a list
+error: line 5, column 2: `a` is an attribute and a block here, and JSON has a name only once
+
+## to_json with a mistake behind a label
+error: line 3, column 2: `a` is an attribute and a block here, and JSON has a name only once

@@ -1,0 +1,262 @@
+// Filling the types of a program.
+
+import hcl
+
+type Address {
+  street: String
+  number: Int = 0
+}
+
+type Cafe {
+  name: String
+  seats: Int = 20
+  terrace: Bool = false
+  address: Address? = none
+}
+
+type City {
+  city: String
+  taxes: Float = 0.0
+  tags: List[String] = []
+  hours: Map[String, String] = {}
+  cafe: List[Cafe] = []
+}
+
+type ByName {
+  cafe: Map[String, Room]
+}
+
+type Room {
+  seats: Int
+}
+
+type OneCafe {
+  cafe: Cafe
+}
+
+type MaybeCafe {
+  cafe: Cafe?
+}
+
+type Resource {
+  type: String
+  name: String
+  size: String = ""
+}
+
+type Infra {
+  resource: List[Resource]
+}
+
+type Deep {
+  resource: Map[String, Map[String, Room]]
+}
+
+let TEXT = """
+city  = "Montreal"
+taxes = 14.975
+tags  = ["old", "port"]
+hours = \{ monday = "9-5" }
+
+cafe "plateau" \{
+  seats = 24
+  address \{
+    street = "rue Rachel"
+    number = "40"
+  }
+}
+
+cafe "laval" \{
+  terrace = "true"
+}
+"""
+
+fn message[T](got: T!) -> String {
+  match got {
+    ok(_) -> "no failure"
+    err(e) -> e.message
+  }
+}
+
+fn test_blocks_fill_a_list() -> ! {
+  let c: City = hcl.decode(TEXT)
+  assert_eq(c.city, "Montreal")
+  assert_eq(c.taxes, 14.975)
+  assert_eq(c.tags, ["old", "port"])
+  assert_eq((c.hours["monday"] ?? ""), "9-5")
+  assert_eq(c.cafe.len(), 2)
+  assert_eq(c.cafe[0].name, "plateau")
+  assert_eq(c.cafe[0].seats, 24)
+  assert_eq((c.cafe[0].address ?? Address("")).number, 40)
+  assert(c.cafe[1].terrace)
+  assert_eq(c.cafe[1].seats, 20)
+}
+
+fn test_one_block_fills_a_list_a_map_a_type_or_an_optional() -> ! {
+  let one = "cafe \"plateau\" \{\n seats = 24\n}\n"
+  let list: City = hcl.decode("city = \"Laval\"\n{one}")
+  assert_eq(list.cafe[0].name, "plateau")
+  let map: ByName = hcl.decode(one)
+  assert_eq((map.cafe["plateau"] ?? Room(0)).seats, 24)
+  let single: OneCafe = hcl.decode(one)
+  assert_eq(single.cafe.name, "plateau")
+  assert_eq(single.cafe.seats, 24)
+  let maybe: MaybeCafe = hcl.decode(one)
+  match maybe.cafe {
+    some(c) -> assert_eq(c.name, "plateau")
+    none -> assert(false)
+  }
+  let without: MaybeCafe = hcl.decode("")
+  match without.cafe {
+    some(_) -> assert(false)
+    none -> {}
+  }
+}
+
+fn test_two_labels() -> ! {
+  let text = "resource \"vm\" \"web\" \{\n size = \"small\"\n}\nresource \"vm\" \"db\" \{\n}\n"
+  let i: Infra = hcl.decode(text)
+  assert_eq(i.resource[0].type, "vm")
+  assert_eq(i.resource[0].name, "web")
+  assert_eq(i.resource[1].name, "db")
+  let d: Deep = hcl.decode("resource \"vm\" \"web\" \{\n seats = 1\n}\nresource \"vm\" \"db\" \{\n seats = 2\n}\nresource \"disk\" \"db\" \{\n seats = 3\n}\n")
+  assert_eq(((d.resource["vm"] ?? {})["db"] ?? Room(0)).seats, 2)
+  assert_eq(((d.resource["disk"] ?? {})["db"] ?? Room(0)).seats, 3)
+}
+
+type Priced {
+  prices: Map[String, Float] = {}
+  lines: List[Line] = []
+  note: String? = none
+  open: Bool = false
+}
+
+type Line {
+  item: String
+  cents: Int
+}
+
+type Odd {
+  kind: String
+  max_size: Int
+}
+
+type Labelled {
+  host: List[Host]
+}
+
+type Host {
+  type: String
+  place: String = ""
+  labels: List[String] = []
+}
+
+fn city(text: String) -> String {
+  let c: City! = hcl.decode(text)
+  message(c)
+}
+
+fn priced(text: String) -> String {
+  let p: Priced! = hcl.decode(text)
+  message(p)
+}
+
+fn test_messages_have_a_place_and_help() {
+  assert_eq(city("cty = \"Laval\"\n"), "line 1, column 1: there's no `cty` here: did you mean `city`, which is required?")
+  assert_eq(city("city = \"Laval\"\ntax = 5\n"), "line 2, column 1: there's no attribute `tax` here: there is cafe, city, hours, tags, taxes")
+  assert_eq(city("city = \"Laval\"\ncafe \"x\" \{\n  seats = \"many\"\n}\n"), "line 3, column 11: `seats` must be a whole number, and this is the string \"many\"")
+  assert_eq(city("city = [1]\ntags = [1, [2]]\n"), "line 1, column 8: `city` must be a string, and this is a list\nline 2, column 12: `tags[1]` must be a string, and this is a list")
+  assert_eq(city("city = \"Laval\"\ncafe \"x\" \{\n address \{\n  streat = \"rue Rachel\"\n }\n}\n"), "line 4, column 3: there's no `streat` here: did you mean `street`, which is required?")
+  assert_eq(city("city = nosuch\nnote = f()\n"), "line 1, column 8: there are no variables here, so `nosuch` means nothing: a text goes in quotes\nline 2, column 8: there are no functions here, so `f` can't be called")
+  assert_eq(city("city = \"Laval\"\ntags = \"a\"\n"), "line 2, column 8: `tags` must be a list, and this is the string \"a\"")
+  assert_eq(city("city = \"Laval\"\ncafe \"x\" \{\n address \{\n  street = \"a\"\n }\n address \{\n street = \"b\"\n }\n}\n"), "line 6, column 2: a block `address` can come only once")
+  assert_eq(city("city = \"Laval\"\nbar \"x\" \{\n}\n"), "line 2, column 1: there's no block `bar` here: there is cafe, city, hours, tags, taxes")
+  assert_eq(city("city \{\n}\n"), "line 1, column 1: `city` must be a string, and this is a block")
+  assert_eq(city("city = \"Laval\"\ncafe \"x\" \{\n}\ncafe \"y\" \{\n  seat = 5\n}\n"), "line 5, column 3: there's no attribute `seat` here: did you mean `seats`?")
+  assert_eq(priced("prices = \{ latte = \"5.25\", tea = [] }\n"), "line 1, column 34: `prices.tea` must be a number, and this is a list")
+  assert_eq(priced("lines = [\{ item = \"latte\", cent = 5 }]\n"), "line 1, column 10: `lines[0]` needs `cents`: here is `cent`, is it misspelled?")
+  assert_eq(priced("lines = [\{ item = \"latte\", cents = 5, \"sugar\" = true }, (\{ item = [], cents = 5.5 })]\n"), "line 1, column 79: `lines[1].cents` must be a whole number, and this is 5.5\nline 1, column 67: `lines[1].item` must be a string, and this is a list")
+  assert_eq(priced("open = \"yes\"\nnote = \"a much longer text than a message can show here\"\n"), "line 1, column 8: `open` must be true or false, and this is the string \"yes\"")
+  assert_eq(priced("open = 5\nprices = null\n"), "line 1, column 8: `open` must be true or false, and this is 5")
+  assert_eq(message(one_cafe("cafe \"x\" \{\n}\ncafe \"y\" \{\n}\n")), "line 3, column 1: a block `cafe` can come only once")
+  assert_eq(message(by_name("cafe \"x\" \{\n seats = 1\n}\ncafe \"x\" \{\n seats = 2\n}\n")), "line 4, column 1: a block `cafe \"x\"` is here already: each needs labels of its own")
+  assert_eq(message(by_name("cafe \"x\" \{\n}\n")), "line 1, column 1: `seats` is required, and it isn't here")
+  assert_eq(message(by_name("cafe \"x\" \{\n seats = 1\n chairs = 1\n}\n")), "line 3, column 2: there's no attribute `chairs` here: there is seats")
+}
+
+private fn one_cafe(text: String) -> OneCafe! {
+  hcl.decode(text)
+}
+
+private fn by_name(text: String) -> ByName! {
+  hcl.decode(text)
+}
+
+fn test_values_not_known_yet() {
+  let c: Maybe! = hcl.decode_with("n = later\n", hcl.scope().unknown("later", hcl.NUMBER))
+  assert_eq(message(c), "line 1, column 5: the value of `n` isn't known yet")
+}
+
+type Maybe {
+  n: Int? = none
+}
+
+// ================================================================ settings
+
+fn odd(text: String, how: hcl.Filling) -> Odd! {
+  hcl.decode_body_with(hcl.parse(text), hcl.scope(), how)
+}
+
+fn test_other_names() -> ! {
+  let how = hcl.Filling(rename: {"type": "kind"}, dashes: true)
+  let o = odd("type = \"disk\"\nmax-size = 5\n", how)
+  assert_eq(o, Odd("disk", 5))
+  assert_eq(message(odd("tpe = \"disk\"\nmax-siz = 5\n", how)), "line 1, column 1: there's no `tpe` here: did you mean `type`, which is required?\nline 2, column 1: there's no `max-siz` here: did you mean `max-size`, which is required?")
+}
+
+fn test_names_that_the_type_does_not_have() -> ! {
+  let text = "kind = \"disk\"\nmax_size = 5\nother = 1\nmore \"x\" \{\n}\n"
+  assert_eq(odd(text, hcl.Filling(allow_unknown: true)), Odd("disk", 5))
+  assert_eq(odd("kind = \"disk\"\nmax_size = 5\nother = 1\n", hcl.Filling(allow_unknown: true)), Odd("disk", 5))
+  assert_eq(message(odd(text, hcl.Filling())), "line 3, column 1: there's no attribute `other` here: there is kind, max_size\nline 4, column 1: there's no block `more` here: there is kind, max_size")
+}
+
+fn test_what_labels_fill() -> ! {
+  let text = "host \"web\" \"laval\" \{\n}\nhost \"db\" \"verdun\" \{\n}\n"
+  let l: Labelled = hcl.decode_body_with(hcl.parse(text), hcl.scope(), hcl.Filling(labels: {"host": ["type", "place"]}))
+  assert_eq(l.host, [Host("web", "laval", ["web", "laval"]), Host("db", "verdun", ["db", "verdun"])])
+
+  // Three labels have no names of their own, only `labels`.
+  let three: Labelled = hcl.decode_body_with(hcl.parse("host \"a\" \"b\" \"c\" \{\n type = \"x\"\n}\nhost \"a\" \"b\" \"d\" \{\n type = \"y\"\n}\n"), hcl.scope(), hcl.Filling())
+  assert_eq(three.host[1], Host("y", "", ["a", "b", "d"]))
+}
+
+// ================================================================ from JSON
+
+fn test_a_json_file_fills_a_type() -> ! {
+  let text = """
+\{
+  "city": "Montreal",
+  "cafe": \{
+    "plateau": \{"seats": "24", "address": [\{"street": "rue Rachel"}]},
+    "laval": \{"terrace": "true"}
+  }
+}
+"""
+  let body = hcl.parse_with(text, hcl.Reading(syntax: "json"))
+  let c: City = hcl.decode_body(body, hcl.scope())
+  assert_eq(c.cafe.len(), 2)
+  assert_eq(c.cafe[1].seats, 24)
+  assert_eq(c.cafe[1].name, "plateau")
+  assert_eq((c.cafe[1].address ?? Address("")).street, "rue Rachel")
+  let one: OneCafe = hcl.decode_body(hcl.parse_with("\{\"cafe\": \{\"name\": \"x\"}}", hcl.Reading(syntax: "json")), hcl.scope())
+  assert_eq(one.cafe.name, "x")
+  let bad: City! = hcl.decode_body(hcl.parse_with("\{\"city\": \"x\", \"cafe\": \{\"a\": 5}}", hcl.Reading(syntax: "json")), hcl.scope())
+  assert_eq(message(bad), "line 1, column 23: `cafe[0]` needs `name`")
+}
+
+fn test_values_with_marks_and_sets() -> ! {
+  let p: Priced = hcl.decode_with("prices = sensitive(\{ latte = \"5.25\" })\nlines = toset([\{ item = \"latte\", cents = 5 }])\n", hcl.scope().standard())
+  assert_eq((p.prices["latte"] ?? 0.0), 5.25)
+  assert_eq(p.lines, [Line("latte", 5)])
+}

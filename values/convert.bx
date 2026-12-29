@@ -1,0 +1,655 @@
+/*
+  Turning a value into one of another type, as HCL does by itself: 80 where a text is
+  asked for is "80", ["a", "b"] where a set is asked for is a set.
+*/
+
+import values.value.{
+  Field, Fields, Type, Value, distinct, read_number, same_type
+}
+
+// ================================================================ whether it goes
+
+/*
+  Whether values of one type can become the other. A text may become a number: whether this
+  one does shows only when it's converted.
+*/
+fn fits(from: Type, to: Type) -> Bool {
+  match to {
+    AnyType -> true
+    TextType -> match from {
+      TextType, NumberType, BoolType, AnyType -> true
+      _ -> false
+    }
+    NumberType -> match from {
+      TextType, NumberType, AnyType -> true
+      _ -> false
+    }
+    BoolType -> match from {
+      TextType, BoolType, AnyType -> true
+      _ -> false
+    }
+    ListType(of) -> fits_items(from, of)
+    SetType(of) -> fits_items(from, of)
+    MapType(of) -> match from {
+      MapType(x) -> fits(x, of)
+      ObjectType(fields) -> all_fit(types_of(fields), of)
+      AnyType -> true
+      _ -> false
+    }
+    TupleType(wanted) -> match from {
+      TupleType(items) -> fits_each(items, wanted)
+      AnyType -> true
+      _ -> false
+    }
+    ObjectType(wanted) -> match from {
+      ObjectType(fields) -> fits_fields(fields, wanted)
+      MapType(x) -> map_fits(x, wanted)
+      AnyType -> true
+      _ -> false
+    }
+  }
+}
+
+private fn fits_items(from: Type, of: Type) -> Bool {
+  match from {
+    ListType(x) -> fits(x, of)
+    SetType(x) -> fits(x, of)
+    TupleType(items) -> all_fit(items, of)
+    AnyType -> true
+    _ -> false
+  }
+}
+
+// Whether they can all become `of`, or one type for all of them when `of` is `any`.
+private fn all_fit(items: List[Type], of: Type) -> Bool {
+  if of.is_any() {
+    return match unify(items) {
+      some(_) -> true
+      none -> items.len() == 0
+    }
+  }
+  for item in items {
+    if not fits(item, of) {
+      return false
+    }
+  }
+  true
+}
+
+private fn fits_each(items: List[Type], wanted: List[Type]) -> Bool {
+  if items.len() != wanted.len() {
+    return false
+  }
+  for i in 0..items.len() {
+    if not fits(items[i], wanted[i]) {
+      return false
+    }
+  }
+  true
+}
+
+private fn fits_fields(fields: List[Field], wanted: List[Field]) -> Bool {
+  var at = 0
+  for w in wanted {
+    while at < fields.len() and fields[at].name < w.name {
+      at++
+    }
+    if at < fields.len() and fields[at].name == w.name {
+      if not fits(fields[at].of, w.of) {
+        return false
+      }
+    } else if not w.optional {
+      return false
+    }
+  }
+  true
+}
+
+private fn map_fits(of: Type, wanted: List[Field]) -> Bool {
+  for w in wanted {
+    if not w.optional and not fits(of, w.of) {
+      return false
+    }
+  }
+  true
+}
+
+private fn types_of(fields: List[Field]) -> List[Type] {
+  var out: List[Type] = []
+  for f in fields {
+    out.push(f.of)
+  }
+  out
+}
+
+// ================================================================ one type for all
+
+/*
+  The type that values of all these types can become, or `none`: a number and a text are
+  texts, two lists of other lengths are a list, two objects with other names a map.
+*/
+fn unify(types: List[Type]) -> Type? {
+  if types.len() == 0 {
+    return none
+  }
+  var alike = true
+  for i in 1..types.len() {
+    if not same_type(types[i], types[0]) {
+      alike = false
+      break
+    }
+  }
+  if alike {
+    return types[0]
+  }
+
+  var count = Count()
+  for t in types {
+    count.add(t)
+  }
+  let all = types.len() - count.any
+  if count.any > 0 and all > 0 and (count.maps == all or count.lists == all or count.sets == all or count.objects == all or count.tuples == all) {
+    return value.AnyType
+  }
+  if count.maps == all {
+    return wrapped(unify(inner(types)), fn(t) => value.MapType(t))
+  }
+  if count.lists == all {
+    return wrapped(unify(inner(types)), fn(t) => value.ListType(t))
+  }
+  if count.sets == all {
+    return wrapped(unify(inner(types)), fn(t) => value.SetType(t))
+  }
+  if count.objects == all {
+    return unify_objects(types)
+  }
+  if count.tuples == all {
+    return unify_tuples(types)
+  }
+  if count.objects > 0 and count.tuples > 0 {
+    return none
+  }
+  if count.maps > 0 and count.maps + count.objects == all {
+    match unify(with_maps(types)) {
+      some(t) -> return t
+      none -> {}
+    }
+  }
+  if count.lists > 0 and count.lists + count.tuples == all {
+    match unify(with_lists(types)) {
+      some(t) -> return t
+      none -> {}
+    }
+  }
+  best_of(types)
+}
+
+private type Count {
+  any: Int = 0
+  maps: Int = 0
+  lists: Int = 0
+  sets: Int = 0
+  objects: Int = 0
+  tuples: Int = 0
+
+  var fn add(self, t: Type) {
+    match t {
+      AnyType -> self.any += 1
+      MapType(_) -> self.maps += 1
+      ListType(_) -> self.lists += 1
+      SetType(_) -> self.sets += 1
+      ObjectType(_) -> self.objects += 1
+      TupleType(_) -> self.tuples += 1
+      _ -> {}
+    }
+  }
+}
+
+private fn wrapped(found: Type?, make: fn(Type) -> Type) -> Type? {
+  match found {
+    some(t) -> make(t)
+    none -> none
+  }
+}
+
+// The types of the items of lists, sets and maps.
+private fn inner(types: List[Type]) -> List[Type] {
+  var out: List[Type] = []
+  for t in types {
+    match t {
+      ListType(of) -> out.push(of)
+      SetType(of) -> out.push(of)
+      MapType(of) -> out.push(of)
+      _ -> {}
+    }
+  }
+  out
+}
+
+// The first one that all the others can become: a text before a number, a list before
+// what is written in [], and `any` last.
+private fn best_of(types: List[Type]) -> Type? {
+  for wanted in 0..5 {
+    for t in types {
+      if preference(t) == wanted and all_become(types, t) {
+        return t
+      }
+    }
+  }
+  none
+}
+
+private fn preference(t: Type) -> Int {
+  match t {
+    AnyType -> 4
+    SetType(_) -> 3
+    TupleType(_), ObjectType(_) -> 2
+    TextType -> 0
+    _ -> 1
+  }
+}
+
+private fn all_become(types: List[Type], to: Type) -> Bool {
+  for t in types {
+    if not fits(t, to) {
+      return false
+    }
+  }
+  true
+}
+
+// Objects with the same names are an object. With other names, they're a map.
+private fn unify_objects(types: List[Type]) -> Type? {
+  var lists: List[List[Field]] = []
+  for t in types {
+    match t {
+      ObjectType(fields) -> lists.push(fields)
+      _ -> {}
+    }
+  }
+  let first = lists[0]
+  for fields in lists {
+    if not same_names(fields, first) {
+      return map_of(types)
+    }
+  }
+
+  var out: List[Field] = []
+  for i in 0..first.len() {
+    var across: List[Type] = []
+    for fields in lists {
+      across.push(fields[i].of)
+    }
+    match unify(across) {
+      some(t) -> out.push(Field(first[i].name, t))
+      none -> return none
+    }
+  }
+  value.ObjectType(out)
+}
+
+private fn same_names(a: List[Field], b: List[Field]) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..a.len() {
+    if a[i].name != b[i].name {
+      return false
+    }
+  }
+  true
+}
+
+private fn map_of(types: List[Type]) -> Type? {
+  var all: List[Type] = []
+  for t in types {
+    match t {
+      ObjectType(fields) -> all.append(types_of(fields))
+      _ -> {}
+    }
+  }
+  wrapped(unify(all), fn(t) => value.MapType(t))
+}
+
+private fn unify_tuples(types: List[Type]) -> Type? {
+  var lists: List[List[Type]] = []
+  for t in types {
+    match t {
+      TupleType(items) -> lists.push(items)
+      _ -> {}
+    }
+  }
+  let first = lists[0]
+  for items in lists {
+    if items.len() != first.len() {
+      return list_of(types)
+    }
+  }
+
+  var out: List[Type] = []
+  for i in 0..first.len() {
+    var across: List[Type] = []
+    for items in lists {
+      across.push(items[i])
+    }
+    match unify(across) {
+      some(t) -> out.push(t)
+      none -> return none
+    }
+  }
+  value.TupleType(out)
+}
+
+private fn list_of(types: List[Type]) -> Type? {
+  var all: List[Type] = []
+  for t in types {
+    match t {
+      TupleType(items) -> all.append(items)
+      _ -> {}
+    }
+  }
+  wrapped(unify(all), fn(t) => value.ListType(t))
+}
+
+// The same types, with each object as the map that all of them can be.
+private fn with_maps(types: List[Type]) -> List[Type] {
+  let map = map_of(types) ?? value.TextType
+  var out: List[Type] = []
+  for t in types {
+    match t {
+      ObjectType(_) -> out.push(map)
+      _ -> out.push(t)
+    }
+  }
+  out
+}
+
+private fn with_lists(types: List[Type]) -> List[Type] {
+  let list = list_of(types) ?? value.TextType
+  var out: List[Type] = []
+  for t in types {
+    match t {
+      TupleType(_) -> out.push(list)
+      _ -> out.push(t)
+    }
+  }
+  out
+}
+
+// ================================================================ converting
+
+private fn wants(to: Type) -> Error {
+  let text = match to {
+    TextType -> "a string is required"
+    NumberType -> "a number is required"
+    BoolType -> "true or false is required"
+    ListType(of) -> "a list of {plural(of)} is required"
+    SetType(of) -> "a set of {plural(of)} is required"
+    MapType(of) -> "a map of {plural(of)} is required"
+    TupleType(items) -> "a list of {items.len()} values is required"
+    ObjectType(_) -> "an object is required"
+    AnyType -> "a value is required"
+  }
+  Invalid(text)
+}
+
+private fn plural(of: Type) -> String {
+  match of {
+    TextType -> "strings"
+    NumberType -> "numbers"
+    BoolType -> "true and false"
+    ListType(_), TupleType(_) -> "lists"
+    SetType(_) -> "sets"
+    MapType(_) -> "maps"
+    ObjectType(_) -> "objects"
+    AnyType -> "values of one type"
+  }
+}
+
+// The same failure, with the place it's about before it: `ports[2]: a number is required`.
+private fn within(step: String, e: Error) -> Error {
+  let rest = e.message
+  let joint = rest.starts_with(".") or rest.starts_with("[") ? "" : ": "
+  Invalid("{step}{joint}{rest}")
+}
+
+/*
+  The value as one of type `to`. The failure says what was wanted, and where in the value:
+  `[2].port: a number is required`.
+*/
+fn converted(v: Value, to: Type) -> Value! {
+  match v {
+    Marked(inside, marks) -> return converted(inside, to)?.marked(marks)
+    Null(of) -> {
+      if not fits(of, to) {
+        return wants(to)
+      }
+      return value.Null(filled(of, to))
+    }
+    Unknown(of) -> {
+      if not fits(of, to) {
+        return wants(to)
+      }
+      return value.Unknown(filled(of, to))
+    }
+    _ -> {}
+  }
+
+  match to {
+    AnyType -> v
+    TextType -> match v {
+      Text(_) -> v
+      Whole(n) -> value.Text("{n}")
+      Number(digits) -> value.Text(digits)
+      Bool(on) -> value.Text(on ? "true" : "false")
+      _ -> return wants(to)
+    }
+    NumberType -> match v {
+      Whole(_), Number(_) -> v
+      Text(s) -> match read_number(s) {
+        some(number) -> number
+        none -> return wants(to)
+      }
+      _ -> return wants(to)
+    }
+    BoolType -> match v {
+      Bool(_) -> v
+      Text(s) -> match s {
+        "true", "1" -> value.Bool(true)
+        "false", "0" -> value.Bool(false)
+        _ -> return wants(to)
+      }
+      _ -> return wants(to)
+    }
+    ListType(of) -> to_list(v, of, to)
+    SetType(of) -> to_set(v, of, to)
+    MapType(of) -> to_map(v, of, to)
+    TupleType(items) -> to_tuple(v, items, to)
+    ObjectType(fields) -> to_object(v, fields, to)
+  }
+}
+
+// The type that a value without parts gets: `to`, with the type it has where `to` says any.
+private fn filled(of: Type, to: Type) -> Type {
+  match to {
+    AnyType -> of
+    ListType(x) -> value.ListType(filled(item_type(of), x))
+    SetType(x) -> value.SetType(filled(item_type(of), x))
+    MapType(x) -> value.MapType(filled(item_type(of), x))
+    _ -> to.plain()
+  }
+}
+
+// The one type of all the items, or `any`.
+private fn item_type(of: Type) -> Type {
+  match of {
+    ListType(x) -> x
+    SetType(x) -> x
+    MapType(x) -> x
+    TupleType(items) -> (unify(items) ?? value.AnyType)
+    ObjectType(fields) -> (unify(types_of(fields)) ?? value.AnyType)
+    _ -> value.AnyType
+  }
+}
+
+private type Items {
+  of: Type
+  items: List[Value]
+}
+
+// The items, each one as `of`. Where `of` leaves something open, all get one type. `alike`:
+// they have one already, `from`.
+private fn all_as(items: List[Value], from: Type, of: Type, alike: Bool) -> Items! {
+  if alike and same_type(from, of) {
+    return Items(of, items)
+  }
+  var out: List[Value] = []
+  for i in 0..items.len() {
+    let item = converted(items[i], of) catch e {
+      return within("[{i}]", e)
+    }
+    out.push(item)
+  }
+  if not is_open(of) {
+    return Items(of.plain(), out)
+  }
+  one_type(out, filled(from, of))
+}
+
+// Whether a type has an `any` in it.
+private fn is_open(of: Type) -> Bool {
+  match of {
+    AnyType -> true
+    ListType(x) -> is_open(x)
+    SetType(x) -> is_open(x)
+    MapType(x) -> is_open(x)
+    TupleType(items) -> {
+      for item in items {
+        if is_open(item) {
+          return true
+        }
+      }
+      false
+    }
+    ObjectType(fields) -> {
+      for f in fields {
+        if is_open(f.of) {
+          return true
+        }
+      }
+      false
+    }
+    _ -> false
+  }
+}
+
+private fn one_type(items: List[Value], empty: Type) -> Items! {
+  if items.len() == 0 {
+    return Items(empty, items)
+  }
+  var types: List[Type] = []
+  for item in items {
+    types.push(item.kind())
+  }
+  match unify(types) {
+    some(t) -> {
+      var out: List[Value] = []
+      for i in 0..items.len() {
+        if same_type(types[i], t) {
+          out.push(items[i])
+        } else {
+          out.push(converted(items[i], t))
+        }
+      }
+      Items(t, out)
+    }
+    none -> return Invalid("all the values must be of one type")
+  }
+}
+
+private fn listed(v: Value, of: Type, to: Type) -> Items! {
+  match v {
+    Listed(x, items) -> all_as(items, x, of, true)
+    SetOf(x, items) -> all_as(items, x, of, true)
+    Tuple(items) -> all_as(items, value.AnyType, of, false)
+    _ -> return wants(to)
+  }
+}
+
+private fn to_list(v: Value, of: Type, to: Type) -> Value! {
+  let got = listed(v, of, to)
+  value.Listed(got.of, got.items)
+}
+
+private fn to_set(v: Value, of: Type, to: Type) -> Value! {
+  let got = listed(v, of, to)
+  value.SetOf(got.of, distinct(got.items))
+}
+
+private fn to_map(v: Value, of: Type, to: Type) -> Value! {
+  var alike = true
+  let from = match v {
+    Mapped(x, _) -> x
+    Object(_) -> {
+      alike = false
+      value.AnyType
+    }
+    _ -> return wants(to)
+  }
+  let names = v.keys()
+  let got = all_as(v.items(), from, of, alike) catch e {
+    return named(e, names)
+  }
+  value.Mapped(got.of, Fields(names, got.items))
+}
+
+// `[2]: ...` with the name of the third field in place of the number.
+private fn named(e: Error, names: List[String]) -> Error {
+  let end = e.message.find("]") ?? 0
+  match e.message.slice(0, end).replace("[", "").to_int() {
+    some(i) -> Invalid(".{names[i]}{e.message.slice(end + 1, e.message.len())}")
+    none -> e
+  }
+}
+
+private fn to_tuple(v: Value, wanted: List[Type], to: Type) -> Value! {
+  let items = match v {
+    Tuple(items) -> items
+    _ -> return wants(to)
+  }
+  if items.len() != wanted.len() {
+    return wants(to)
+  }
+  var out: List[Value] = []
+  for i in 0..items.len() {
+    let item = converted(items[i], wanted[i]) catch e {
+      return within("[{i}]", e)
+    }
+    out.push(item)
+  }
+  value.Tuple(out)
+}
+
+private fn to_object(v: Value, wanted: List[Field], to: Type) -> Value! {
+  let fields = match v {
+    Object(fields) -> fields
+    Mapped(_, fields) -> fields
+    _ -> return wants(to)
+  }
+  var out = Fields()
+  for w in wanted {
+    let got = fields.get(w.name) ?? value.Null(value.AnyType)
+    if not w.optional and not fields.has(w.name) {
+      return Invalid(".{w.name}: this is required")
+    }
+    if got.is_null() and w.optional {
+      out.put(w.name, converted(w.default, w.of))
+      continue
+    }
+    let item = converted(got, w.of) catch e {
+      return within(".{w.name}", e)
+    }
+    out.put(w.name, item)
+  }
+  value.Object(out)
+}

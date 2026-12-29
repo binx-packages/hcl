@@ -1,0 +1,355 @@
+/*
+  Numbers of any size, as texts.
+
+  A whole number that fits an Int is an Int. Any other is kept as its shortest plain text:
+  "5.25", "-0.001", "123456789012345678901234567890". So a price is the price that the file
+  says, and two numbers are equal when their texts are.
+
+  `+`, `-` and `*` are exact up to 154 digits. Past those, and for a division that never
+  ends, the answer is the nearest number of 512 bits, as in HashiCorp's library.
+*/
+
+import bignum
+import math
+
+// How many digits a number may have before or after its point. HCL asks for 9,865 at least.
+let MOST_PLACES = 10_000
+
+// As many digits as 512 bits always hold.
+let EXACT_DIGITS = 154
+
+// The largest Int whose sum with another such one is an Int.
+let HALF = 4_611_686_018_427_387_903
+
+// The largest one whose product with another such one is an Int.
+let ROOT = 3_037_000_499
+
+/*
+  Digits as a whole number, `places` of them after the point: 5.25 is 525 and 2. For an Int
+  that is known, `small` is it, and `digits` isn't made.
+*/
+private type Exact {
+  digits: bignum.BigInt
+  places: Int
+}
+
+// ================================================================ reading
+
+private fn is_digit(c: Int) -> Bool {
+  c >= 48 and c <= 57
+}
+
+/*
+  The plain text of a number that is written "5", "-5.250", "1.5e3" or "2E-4", or `none` when
+  it isn't one or is longer than MOST_PLACES. More than 154 digits are rounded.
+*/
+fn read(text: String) -> String? {
+  let n = text.len()
+  var i = 0
+  let negative = n > 0 and text.byte(0) == 45
+  if negative {
+    i = 1
+  }
+
+  let start = i
+  while i < n and is_digit(text.byte(i)) {
+    i++
+  }
+  let point = i
+  if point == start {
+    return none
+  }
+  var end = i
+  if i < n and text.byte(i) == 46 {
+    i++
+    while i < n and is_digit(text.byte(i)) {
+      i++
+    }
+    end = i
+    if end == point + 1 {
+      return none
+    }
+  }
+
+  var exponent = 0
+  if i < n and (text.byte(i) == 101 or text.byte(i) == 69) {
+    exponent = match exponent_of(text.slice(i + 1, n)) {
+      some(e) -> e
+      none -> return none
+    }
+    i = n
+  }
+  if i != n {
+    return none
+  }
+
+  let whole = text.slice(start, point)
+  let digits = end == point ? whole : whole + text.slice(point + 1, end)
+  plain(negative, digits, whole.len() + exponent)
+}
+
+// "3", "+3" or "-3". A huge one is cut, as the number is refused or 0 anyway.
+private fn exponent_of(text: String) -> Int? {
+  let signed = text.starts_with("+") or text.starts_with("-")
+  let digits = signed ? text.slice(1, text.len()) : text
+  if digits == "" {
+    return none
+  }
+  for i in 0..digits.len() {
+    if not is_digit(digits.byte(i)) {
+      return none
+    }
+  }
+  let size = without_first_zeros(digits)
+  let e = size.len() > 9 ? 1_000_000_000 : size.to_int() ?? 0
+  text.starts_with("-") ? -e : e
+}
+
+private fn without_first_zeros(digits: String) -> String {
+  var i = 0
+  while i < digits.len() and digits.byte(i) == 48 {
+    i++
+  }
+  digits.slice(i, digits.len())
+}
+
+// The plain text of digits whose point goes after `before` of them.
+private fn plain(negative: Bool, digits: String, before: Int) -> String? {
+  var from = 0
+  var to = digits.len()
+  while from < to and digits.byte(from) == 48 {
+    from++
+  }
+  if from == to {
+    return "0"
+  }
+  while digits.byte(to - 1) == 48 {
+    to -= 1
+  }
+
+  let used = digits.slice(from, to)
+  let point = before - from
+  if point > MOST_PLACES or used.len() - point > MOST_PLACES {
+    return none
+  }
+  if used.len() > EXACT_DIGITS and used.len() > point {
+    return rounded(negative, used, point)
+  }
+
+  let sign = negative ? "-" : ""
+  if point <= 0 {
+    return "{sign}0.{"0".repeat(-point)}{used}"
+  }
+  if point >= used.len() {
+    return "{sign}{used}{"0".repeat(point - used.len())}"
+  }
+  "{sign}{used.slice(0, point)}.{used.slice(point, used.len())}"
+}
+
+// More digits than 512 bits hold: the nearest number that they do hold.
+private fn rounded(negative: Bool, digits: String, point: Int) -> String? {
+  let sign = negative ? "-" : ""
+  let how = bignum.FloatSettings(precision: 512)
+  let near = bignum.parse_float_with("{sign}{digits}e{point - digits.len()}", how) catch _ {
+    return none
+  }
+  short_text(near)
+}
+
+private fn short_text(x: bignum.BigFloat) -> String? {
+  let text = x.text()
+  if text.contains("e") {
+    read(text)
+  } else {
+    text
+  }
+}
+
+// ================================================================ calculating
+
+private fn small_decimal(text: String) -> Decimal? {
+  text.len() <= 18 ? text.to_decimal() : none
+}
+
+private fn exact(text: String) -> Exact {
+  let point = text.find(".") ?? -1
+  let digits = point < 0 ? text : text.slice(0, point) + text.slice(point + 1, text.len())
+  let how = bignum.Reading(most_digits: 3 * MOST_PLACES)
+  let whole = bignum.parse_with(digits, how) catch _ { bignum.ZERO }
+  Exact(whole, point < 0 ? 0 : text.len() - point - 1)
+}
+
+private fn ten_to(places: Int) -> bignum.BigInt {
+  bignum.TEN.power(places) catch _ { bignum.ONE }
+}
+
+// Digits with their point put in: 525 and 2 is "5.25".
+private fn pointed(digits: bignum.BigInt, places: Int) -> String? {
+  let size = digits.abs().text()
+  plain(digits.is_negative(), size, size.len() - places)
+}
+
+// Whether a calculation goes on in 512 bits: when its exact answer would be too long.
+private fn is_long(digits: bignum.BigInt) -> Bool {
+  digits.bit_length() > 512 and digits.abs().text().len() > EXACT_DIGITS
+}
+
+private fn in_bits(text: String) -> bignum.BigFloat {
+  let how = bignum.FloatSettings(precision: 512, most_digits: 3 * MOST_PLACES)
+  bignum.parse_float_with(text, how) catch _ { panic("a number that isn't one: {text}") }
+}
+
+fn add(a: String, b: String) -> String? {
+  match small_decimal(a) {
+    some(x) -> match small_decimal(b) {
+      some(y) -> return read("{x + y}")
+      none -> {}
+    }
+    none -> {}
+  }
+
+  let x = exact(a)
+  let y = exact(b)
+  let places = x.places > y.places ? x.places : y.places
+  let left = x.digits.multiply(ten_to(places - x.places))
+  let right = y.digits.multiply(ten_to(places - y.places))
+  let sum = left.add(right)
+  if is_long(sum) and places > 0 {
+    return short_text(in_bits(a).add(in_bits(b)))
+  }
+  pointed(sum, places)
+}
+
+fn negative(a: String) -> String {
+  a.starts_with("-") ? a.slice(1, a.len()) : a == "0" ? a : "-" + a
+}
+
+fn subtract(a: String, b: String) -> String? {
+  add(a, negative(b))
+}
+
+fn multiply(a: String, b: String) -> String? {
+  match small_decimal(a) {
+    some(x) -> match small_decimal(b) {
+      some(y) -> return read("{x * y}")
+      none -> {}
+    }
+    none -> {}
+  }
+
+  let x = exact(a)
+  let y = exact(b)
+  let product = x.digits.multiply(y.digits)
+  let places = x.places + y.places
+  if is_long(product) and places > 0 {
+    let long = in_bits(a).multiply(in_bits(b)) catch _ {
+      return none
+    }
+    return short_text(long)
+  }
+  pointed(product, places)
+}
+
+// `none` for a division by 0 too: look at `b` first.
+fn divide(a: String, b: String) -> String? {
+  if b == "0" {
+    return none
+  }
+  match small_decimal(a) {
+    some(x) -> match small_decimal(b) {
+      some(y) -> {
+        let found = "{x / y}"
+        if found.len() < 36 {
+          return read(found)
+        }
+      }
+      none -> {}
+    }
+    none -> {}
+  }
+  let found = in_bits(a).divide(in_bits(b)) catch _ {
+    return none
+  }
+  short_text(found)
+}
+
+// What is left after dividing as often as it goes: it has the sign of `a`, as -7 % 3 is -1.
+fn remainder(a: String, b: String) -> String? {
+  if b == "0" {
+    return none
+  }
+  let x = exact(a)
+  let y = exact(b)
+  let places = x.places > y.places ? x.places : y.places
+  let left = x.digits.multiply(ten_to(places - x.places))
+  let right = y.digits.multiply(ten_to(places - y.places))
+  let rest = left.remainder(right) catch _ {
+    return none
+  }
+  pointed(rest, places)
+}
+
+// ================================================================ comparing and rounding
+
+// Below 0 when `a` is less, 0 when they are the same number, above 0 when it's more.
+fn compare(a: String, b: String) -> Int {
+  if a == b {
+    return 0
+  }
+  let below = a.starts_with("-")
+  if below != b.starts_with("-") {
+    return below ? -1 : 1
+  }
+  below ? compare_sizes(negative(b), negative(a)) : compare_sizes(a, b)
+}
+
+private fn compare_sizes(a: String, b: String) -> Int {
+  let left = a.find(".") ?? a.len()
+  let right = b.find(".") ?? b.len()
+  if left != right {
+    return left < right ? -1 : 1
+  }
+  a < b ? -1 : 1
+}
+
+fn is_whole(a: String) -> Bool {
+  not a.contains(".")
+}
+
+// Without what comes after the point: -1.5 is -1.
+fn cut(a: String) -> String {
+  match a.find(".") {
+    some(point) -> {
+      let whole = a.slice(0, point)
+      whole == "-0" ? "0" : whole
+    }
+    none -> a
+  }
+}
+
+fn floor(a: String) -> String? {
+  is_whole(a) or not a.starts_with("-") ? cut(a) : subtract(cut(a), "1")
+}
+
+fn ceil(a: String) -> String? {
+  is_whole(a) or a.starts_with("-") ? cut(a) : add(cut(a), "1")
+}
+
+// ================================================================ whole numbers
+
+// The sum, or `none` when an Int can't hold it.
+fn add_whole(a: Int, b: Int) -> Int? {
+  if a <= HALF and a >= -HALF and b <= HALF and b >= -HALF {
+    return a + b
+  }
+  "{a.to_decimal() + b.to_decimal()}".to_int()
+}
+
+fn multiply_whole(a: Int, b: Int) -> Int? {
+  if a <= ROOT and a >= -ROOT and b <= ROOT and b >= -ROOT {
+    return a * b
+  }
+  let low = a *% b
+  let high = math.multiply_high(a, b)
+  high == (low < 0 ? -1 : 0) ? low : none
+}

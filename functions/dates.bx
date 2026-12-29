@@ -1,0 +1,239 @@
+/*
+  Dates, as RFC 3339 writes them: 2026-07-01T09:30:00-04:00.
+*/
+
+import functions.asked.{Asked, wrong}
+import text
+import time
+import values.value.{Value, text_of}
+
+// The date of argument `i`. Only the full form counts: with a time and an offset.
+private fn date(a: Asked, i: Int) -> time.Time! {
+  let s = a.text(i)
+  if not is_full(s) {
+    return wrong(i, "a date is written like 2026-07-01T09:30:00Z, or with an offset at its end: -04:00")
+  }
+  time.parse(s) catch e {
+    return wrong(i, e.message)
+  }
+}
+
+private fn is_full(s: String) -> Bool {
+  let shape = "0000-00-00T00:00:00"
+  if s.len() < shape.len() + 1 or not text.is_ascii(s) or not has_shape(s.slice(0, shape.len()), shape) {
+    return false
+  }
+  var rest = s.slice(shape.len(), s.len())
+  if rest.starts_with(".") {
+    var i = 1
+    while i < rest.len() and rest.byte(i) >= 48 and rest.byte(i) <= 57 {
+      i++
+    }
+    if i == 1 {
+      return false
+    }
+    rest = rest.slice(i, rest.len())
+  }
+  rest == "Z" or has_shape(rest, "+00:00") or has_shape(rest, "-00:00")
+}
+
+// Digits where the shape has a 0, and what the shape has anywhere else.
+private fn has_shape(s: String, shape: String) -> Bool {
+  if s.len() != shape.len() {
+    return false
+  }
+  for i in 0..s.len() {
+    let c = s.byte(i)
+    if shape.byte(i) == 48 ? c < 48 or c > 57 : c != shape.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+/*
+  A date in another form:
+
+    YYYY YY   the year            hh h      the hour, 0 to 23
+    MMMM MMM  July, Jul           HH H      the hour, 1 to 12
+    MM M      07, 7               AA aa     PM, pm
+    DD D      the day             mm m      the minute
+    EEEE EEE  Wednesday, Wed      ss s      the second
+    ZZZZZ ZZZZ ZZZ Z   -04:00, -0400, -0400 or UTC, -04:00 or Z
+
+  Other letters go between single quotes.
+*/
+fn format_date(a: Asked) -> Value! {
+  let layout = a.text(0)
+  let at = date(a, 1)
+  var out: List[String] = []
+  var i = 0
+  while i < layout.len() {
+    let c = layout.byte(i)
+    if c == 39 {
+      let end = quote_end(layout, i)
+      if end < 0 {
+        return wrong(0, "a `'` is never closed")
+      }
+      out.push(end == i + 2 ? "'" : layout.slice(i + 1, end - 1).replace("''", "'"))
+      i = end
+      continue
+    }
+    if not is_letter(c) {
+      let next = text.next_code_point(layout, i)
+      out.push(layout.slice(i, next))
+      i = next
+      continue
+    }
+    var end = i + 1
+    while end < layout.len() and layout.byte(end) == c {
+      end++
+    }
+    let made = part(at, c, end - i)
+    if made == "" {
+      return wrong(0, "`{layout.slice(i, end)}` stands for no part of a date: a text goes between single quotes")
+    }
+    out.push(made)
+    i = end
+  }
+  text_of(out.join(""))
+}
+
+private fn is_letter(c: Int) -> Bool {
+  c >= 97 and c <= 122 or c >= 65 and c <= 90
+}
+
+// Where the text in quotes that starts at `from` ends, or -1.
+private fn quote_end(s: String, from: Int) -> Int {
+  if from + 1 < s.len() and s.byte(from + 1) == 39 {
+    return from + 2
+  }
+  var i = from + 1
+  while i < s.len() {
+    if s.byte(i) == 39 {
+      if i + 1 >= s.len() or s.byte(i + 1) != 39 {
+        return i + 1
+      }
+      i++
+    }
+    i++
+  }
+  -1
+}
+
+// One part of a date, or "" when there's no such one.
+private fn part(at: time.Time, letter: Int, count: Int) -> String {
+  match letter {
+    89 -> count == 4 ? "{at.year()}" : count == 2 ? "{at.year() % 100}".pad_left(2, "0") : ""
+    77 -> match count {
+      3 -> at.month_name().slice(0, 3)
+      4 -> at.month_name()
+      _ -> short(at.month(), count)
+    }
+    68 -> short(at.day(), count)
+    69 -> count == 3 ? at.weekday_name().slice(0, 3) : count == 4 ? at.weekday_name() : ""
+    104 -> short(at.hour(), count)
+    72 -> short(at.hour() % 12 == 0 ? 12 : at.hour() % 12, count)
+    65 -> count == 2 ? (at.hour() < 12 ? "AM" : "PM") : ""
+    97 -> count == 2 ? (at.hour() < 12 ? "am" : "pm") : ""
+    109 -> short(at.minute(), count)
+    115 -> short(at.second(), count)
+    90 -> offset(at, count)
+    _ -> ""
+  }
+}
+
+private fn short(n: Int, count: Int) -> String {
+  count == 1 ? "{n}" : count == 2 ? "{n}".pad_left(2, "0") : ""
+}
+
+private fn offset(at: time.Time, count: Int) -> String {
+  let iso = at.iso()
+  let utc = iso.ends_with("Z")
+  let full = utc ? "+00:00" : iso.slice(iso.len() - 6, iso.len())
+  match count {
+    1 -> full == "+00:00" ? "Z" : full
+    3 -> full == "+00:00" ? "UTC" : full.replace(":", "")
+    4 -> full.replace(":", "")
+    5 -> full
+    _ -> ""
+  }
+}
+
+// `timeadd("2026-07-01T09:30:00Z", "1h30m")`
+fn time_add(a: Asked) -> Value! {
+  let at = date(a, 0)
+  let nanoseconds = duration(a.text(1)) catch e {
+    return wrong(1, e.message)
+  }
+  let whole = at.unix() + nanoseconds / 1_000_000_000
+  if whole > 9_200_000_000 or whole < -9_200_000_000 {
+    return wrong(1, "the answer is outside of the years 1678 to 2261")
+  }
+  let later = at.add_seconds(nanoseconds / 1_000_000_000).add(time.nanoseconds(nanoseconds % 1_000_000_000))
+
+  // Without a part of a second, as RFC 3339 is mostly written.
+  let iso = later.iso()
+  match iso.find(".") {
+    some(point) -> {
+      var end = point + 1
+      while end < iso.len() and iso.byte(end) >= 48 and iso.byte(end) <= 57 {
+        end++
+      }
+      value.Text(iso.slice(0, point) + iso.slice(end, iso.len()))
+    }
+    none -> value.Text(iso)
+  }
+}
+
+// -1, 0 or 1: whether the first date comes before the other.
+fn time_cmp(a: Asked) -> Value! {
+  let first = date(a, 0)
+  let other = date(a, 1)
+  value.Whole(first.before(other) ? -1 : first.after(other) ? 1 : 0)
+}
+
+// "1h30m", "-2.5s", "300ms" in nanoseconds.
+private fn duration(s: String) -> Int! {
+  let problem = Invalid("a duration is written like `1h30m`, with h, m, s, ms, us or ns, and this is `{s}`")
+  let below = s.starts_with("-")
+  let words = below or s.starts_with("+") ? s.slice(1, s.len()) : s
+  if words == "0" {
+    return 0
+  }
+  if words == "" {
+    return problem
+  }
+  var total: Decimal = 0
+  var i = 0
+  while i < words.len() {
+    let from = i
+    while i < words.len() and (words.byte(i) >= 48 and words.byte(i) <= 57 or words.byte(i) == 46) {
+      i++
+    }
+    let digits = words.slice(from, i)
+    let unit_from = i
+    while i < words.len() and not (words.byte(i) >= 48 and words.byte(i) <= 57 or words.byte(i) == 46) {
+      i++
+    }
+    let size: Decimal = match words.slice(unit_from, i) {
+      "h" -> 3_600_000_000_000
+      "m" -> 60_000_000_000
+      "s" -> 1_000_000_000
+      "ms" -> 1_000_000
+      "us", "µs" -> 1000
+      "ns" -> 1
+      _ -> return problem
+    }
+    let bare = digits.starts_with(".") ? "0" + digits : digits.ends_with(".") ? digits + "0" : digits
+    match digits.len() > 20 or digits == "." ? none : bare.to_decimal() {
+      some(n) -> total += n * size
+      none -> return problem
+    }
+    if total > 9_000_000_000_000_000_000 {
+      return Invalid("this duration is longer than 285 years")
+    }
+  }
+  let found = "{total}".split(".")[0].to_int() ?? 0
+  below ? -found : found
+}

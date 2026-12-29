@@ -1,0 +1,148 @@
+/*
+  Types as a file writes them, in `type = map(string)`:
+
+    any   string   number   bool   list(T)   set(T)   map(T)   tuple([T, T])
+    object(\{name = T, note = optional(T), seats = optional(number, 20)})
+*/
+
+import evaluating.evaluator.{about}
+import evaluating.constant.{constant}
+import syntax.parser.{Limits, Parser, refused}
+import syntax.source.{did_you_mean}
+import syntax.tree.{Node, piece_of}
+import values.convert.{converted}
+import values.value.{Field, Type}
+
+let NAMES = ["any", "string", "number", "bool", "list", "set", "map", "tuple", "object"]
+
+// The type that an expression writes, or why it writes none.
+fn type_of(node: Node) -> Type! {
+  match node {
+    Variable(at, name) -> simple(at, name)
+    Local(at, _, name) -> simple(at, name)
+    Parens(_, of) -> type_of(of)
+    Call(at, name, given, _) -> with_parts(at, name, given)
+    Json(at, text) -> {
+      var parser = Parser(text, Limits(text.len(), 200, 1))
+      let inside = parser.only() catch e {
+        return refused(at, "this isn't a type: {e.message}")
+      }
+      type_of(inside) catch e {
+        return refused(at, e.message)
+      }
+    }
+    Literal(at, v) -> {
+      match v {
+        Text(s) -> {
+          if NAMES.contains(s) {
+            return refused(at, "a type has no quotes: write {s}")
+          }
+        }
+        _ -> {}
+      }
+      return refused(at, "here goes a type, like `string` or `list(number)`")
+    }
+    _ -> return refused(piece_of(node), "here goes a type, like `string` or `list(number)`")
+  }
+}
+
+private fn simple(at: Int, name: String) -> Type! {
+  match name {
+    "any" -> value.AnyType
+    "string" -> value.TextType
+    "number" -> value.NumberType
+    "bool" -> value.BoolType
+    "list", "set", "map" -> return refused(at, "`{name}` needs the type of its items: `{name}(string)`, or `{name}(any)`")
+    "tuple" -> return refused(at, "`tuple` needs the types of its items: `tuple([string, number])`")
+    "object" -> return refused(at, "`object` needs its attributes: `object(\{name = string})`")
+    "optional" -> return refused(at, "`optional` goes only around the type of an attribute of an `object`")
+    _ -> return refused(at, "there's no type `{name}`{did_you_mean(name, NAMES, ": there is {NAMES.join(", ")}")}")
+  }
+}
+
+private fn with_parts(at: Int, name: String, given: List[Node]) -> Type! {
+  match name {
+    "list", "set", "map" -> {
+      if given.len() != 1 {
+        return refused(at, "`{name}` takes one type: `{name}(string)`")
+      }
+      let of = type_of(given[0])
+      match name {
+        "list" -> value.ListType(of)
+        "set" -> value.SetType(of)
+        _ -> value.MapType(of)
+      }
+    }
+    "tuple" -> {
+      match given.len() == 1 ? given[0] : tree.Key(at, "") {
+        Items(_, items) -> {
+          var out: List[Type] = []
+          for item in items {
+            out.push(type_of(item))
+          }
+          value.TupleType(out)
+        }
+        _ -> return refused(at, "`tuple` takes a list of types: `tuple([string, number])`")
+      }
+    }
+    "object" -> {
+      match given.len() == 1 ? given[0] : tree.Key(at, "") {
+        Pairs(_, keys, items) -> object(keys, items)
+        _ -> return refused(at, "`object` takes its attributes: `object(\{name = string})`")
+      }
+    }
+    "optional" -> return refused(at, "`optional` goes only around the type of an attribute of an `object`")
+    "any", "string", "number", "bool" -> return refused(at, "`{name}` stands alone, without `(`")
+    _ -> return refused(at, "there's no type `{name}`{did_you_mean(name, NAMES, ": there is {NAMES.join(", ")}")}")
+  }
+}
+
+private fn object(keys: List[Node], items: List[Node]) -> Type! {
+  var fields: Map[String, Field] = {}
+  for i in 0..keys.len() {
+    let name = match keys[i] {
+      Key(_, name) -> name
+      Literal(_, v) -> (v.text() ?? "")
+      _ -> ""
+    }
+    if name == "" {
+      return refused(piece_of(keys[i]), "here goes the name of an attribute")
+    }
+    if fields.has(name) {
+      return refused(piece_of(keys[i]), "the attribute `{name}` comes twice")
+    }
+    fields[name] = field(name, items[i])
+  }
+
+  var names = fields.keys()
+  names.sort()
+  var out: List[Field] = []
+  for name in names {
+    out.push(fields[name] ?? Field(name, value.AnyType))
+  }
+  value.ObjectType(out)
+}
+
+// `string`, `optional(string)` or `optional(string, "Laval")`
+private fn field(name: String, node: Node) -> Field! {
+  match node {
+    Call(piece, called, given, _) -> {
+      if called != "optional" {
+        return Field(name, type_of(node))
+      }
+      if given.len() < 1 or given.len() > 2 {
+        return refused(piece, "`optional` takes a type, and what it is when it's missing: `optional(number, 20)`")
+      }
+      let of = type_of(given[0])
+      if given.len() == 1 {
+        return Field(name, of, true)
+      }
+      let other = constant(given[1])
+      let made = converted(other, of) catch e {
+        return about(piece_of(given[1]), e)
+      }
+      Field(name, of, true, made)
+    }
+    _ -> Field(name, type_of(node))
+  }
+}

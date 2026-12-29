@@ -1,0 +1,299 @@
+/*
+  A text as its smallest pieces: names, numbers, signs, quotes, comments. For the layout,
+  which changes only the spaces between them. The text was read before, so it has no
+  mistakes.
+*/
+
+import syntax.letters.{has_at, name_end}
+import syntax.parser.{comment_end, letter_end}
+
+enum Kind {
+  Nothing
+  NewLine
+
+  // `# to the end of the line`, with the line break, and `/* */`.
+  LineComment
+  Comment
+
+  Name
+  Digits
+
+  // `"`, `<<END` with its line break, the letters in between, and how it ends.
+  OpenQuote
+  OpenLong
+  Letters
+  CloseQuote
+  CloseLong
+
+  // `$\{` or `%\{`, with their `~`, and the `}` of them.
+  OpenPart
+  ClosePart
+
+  OpenBrace
+  CloseBrace
+  OpenBracket
+  CloseBracket
+  OpenParen
+  CloseParen
+
+  Dot
+  Comma
+  Dots
+  Colon
+  Colons
+  Question
+  Set
+  Arrow
+  Bang
+  Minus
+
+  // `+`, `*`, `==` and so on.
+  Sign
+}
+
+type Token {
+  kind: Kind
+  from: Int
+  to: Int
+}
+
+// What a part of a template is in, to know where it goes on.
+private type Around {
+  // The word of a long text, or "" for quotes.
+  word: String
+
+  // How many `\{` are open in the part.
+  braces: Int
+}
+
+type Lexer {
+  text: String
+  at: Int = 0
+  out: List[Token] = []
+  private around: List[Around] = []
+
+  private var fn put(self, kind: Kind, to: Int) {
+    self.out.push(Token(kind, self.at, to))
+    self.at = to
+  }
+
+  private fn peek(self, ahead: Int) -> Int {
+    self.at + ahead < self.text.len() ? self.text.byte(self.at + ahead) : -1
+  }
+
+  var fn all(self) {
+    let n = self.text.len()
+    if self.text.starts_with("\u{FEFF}") {
+      self.at = 3
+    }
+    while self.at < n {
+      let c = self.text.byte(self.at)
+      match c {
+        32, 9, 13 -> {
+          if c == 13 and self.peek(1) == 10 {
+            self.put(NewLine, self.at + 2)
+          } else {
+            self.at += 1
+          }
+        }
+        10 -> self.put(NewLine, self.at + 1)
+        34 -> {
+          self.put(OpenQuote, self.at + 1)
+          self.letters("")
+        }
+        35 -> self.comment()
+        47 -> {
+          if self.peek(1) == 47 {
+            self.comment()
+          } else if self.peek(1) == 42 {
+            self.put(Comment, comment_end(self.text, self.at))
+          } else {
+            self.put(Sign, self.at + 1)
+          }
+        }
+        46 -> self.peek(1) == 46 and self.peek(2) == 46 ? self.put(Dots, self.at + 3) : self.put(Dot, self.at + 1)
+        44 -> self.put(Comma, self.at + 1)
+        58 -> self.peek(1) == 58 ? self.put(Colons, self.at + 2) : self.put(Colon, self.at + 1)
+        63 -> self.put(Question, self.at + 1)
+        40 -> self.put(OpenParen, self.at + 1)
+        41 -> self.put(CloseParen, self.at + 1)
+        91 -> self.put(OpenBracket, self.at + 1)
+        93 -> self.put(CloseBracket, self.at + 1)
+        123 -> {
+          let last = self.around.len() - 1
+          if last >= 0 {
+            self.around[last].braces += 1
+          }
+          self.put(OpenBrace, self.at + 1)
+        }
+        125 -> self.brace(self.at + 1)
+        126 -> self.brace(self.at + 2)
+        61 -> {
+          match self.peek(1) {
+            61 -> self.put(Sign, self.at + 2)
+            62 -> self.put(Arrow, self.at + 2)
+            _ -> self.put(Set, self.at + 1)
+          }
+        }
+        33 -> self.peek(1) == 61 ? self.put(Sign, self.at + 2) : self.put(Bang, self.at + 1)
+        45 -> self.put(Minus, self.at + 1)
+        60 -> {
+          if self.peek(1) == 60 {
+            self.long()
+          } else {
+            self.put(Sign, self.at + (self.peek(1) == 61 ? 2 : 1))
+          }
+        }
+        62 -> self.put(Sign, self.at + (self.peek(1) == 61 ? 2 : 1))
+        38, 124 -> self.put(Sign, self.at + 2)
+        42, 43, 37 -> self.put(Sign, self.at + 1)
+        _ -> {
+          if c >= 48 and c <= 57 {
+            self.put(Digits, self.number_end())
+          } else {
+            let end = name_end(self.text, self.at)
+            self.put(Name, end > self.at ? end : letter_end(self.text, self.at))
+          }
+        }
+      }
+    }
+  }
+
+  private var fn comment(self) {
+    var i = self.at
+    let n = self.text.len()
+    while i < n and self.text.byte(i) != 10 {
+      i++
+    }
+    self.put(LineComment, i < n ? i + 1 : i)
+  }
+
+  private fn number_end(self) -> Int {
+    let n = self.text.len()
+    var i = self.at
+    var points = 0
+    while i < n {
+      let c = self.text.byte(i)
+      let next = i + 1 < n ? self.text.byte(i + 1) : 0
+      if c >= 48 and c <= 57 {
+        i++
+      } else if c == 46 and points == 0 and next >= 48 and next <= 57 {
+        points = 1
+        i++
+      } else if (c == 101 or c == 69) and (next >= 48 and next <= 57 or next == 43 or next == 45) {
+        points = 1
+        i += 2
+      } else {
+        break
+      }
+    }
+    i
+  }
+
+  // `<<END` or `<<-END`, with its line break.
+  private var fn long(self) {
+    let start = self.at + (self.peek(2) == 45 ? 3 : 2)
+    let end = name_end(self.text, start)
+    var line = end
+    while line < self.text.len() and self.text.byte(line) != 10 {
+      line++
+    }
+    self.put(OpenLong, line < self.text.len() ? line + 1 : line)
+    self.letters(self.text.slice(start, end))
+  }
+
+  // A `}`: of an object, or of a part of a template, which goes on after it.
+  private var fn brace(self, to: Int) {
+    let last = self.around.len() - 1
+    if last < 0 or self.around[last].braces > 0 {
+      if last >= 0 {
+        self.around[last].braces -= 1
+      }
+      self.put(CloseBrace, to)
+      return
+    }
+    let word = self.around[last].word
+    let _ = self.around.pop()
+    self.put(ClosePart, to)
+    self.letters(word)
+  }
+
+  // The letters of a template, up to its end or to the next part.
+  private var fn letters(self, word: String) {
+    let n = self.text.len()
+    var i = self.at
+    var new_line = word != "" and i > 0 and self.text.byte(i - 1) == 10
+    while i < n {
+      if new_line {
+        new_line = false
+        let end = self.closing(i, word)
+        if end > 0 {
+          self.some(i)
+          self.put(CloseLong, end)
+          return
+        }
+      }
+      let c = self.text.byte(i)
+      if word == "" and c == 34 {
+        self.some(i)
+        self.put(CloseQuote, i + 1)
+        return
+      }
+      if word == "" and c == 92 {
+        i += 2
+      } else if c == 10 {
+        new_line = true
+        i++
+      } else if (c == 36 or c == 37) and i + 1 < n and self.text.byte(i + 1) == 123 {
+        self.some(i)
+        self.around.push(Around(word, 0))
+        self.put(OpenPart, i + 2 < n and self.text.byte(i + 2) == 126 ? i + 3 : i + 2)
+        return
+      } else if (c == 36 or c == 37) and i + 2 < n and self.text.byte(i + 1) == c and self.text.byte(i + 2) == 123 {
+        i += 3
+      } else {
+        i++
+      }
+    }
+    self.some(n)
+  }
+
+  private var fn some(self, to: Int) {
+    if to > self.at {
+      self.put(Letters, to)
+    }
+  }
+
+  // Where the closing word of a long text ends, when it's what this line has. Or 0.
+  private fn closing(self, from: Int, word: String) -> Int {
+    let n = self.text.len()
+    var i = from
+    while i < n and (self.text.byte(i) == 32 or self.text.byte(i) == 9) {
+      i++
+    }
+    let end = i + word.len()
+    if not has_at(self.text, i, word) {
+      return 0
+    }
+    var after = end
+    while after < n and (self.text.byte(after) == 32 or self.text.byte(after) == 9 or self.text.byte(after) == 13) {
+      after++
+    }
+    after == n or self.text.byte(after) == 10 ? end : 0
+  }
+}
+
+fn tokens(text: String) -> List[Token] {
+  var lexer = Lexer(text)
+  lexer.all()
+  lexer.out
+}
+
+// How many brackets this opens: 1, -1 for one that closes, or 0.
+fn opens(kind: Kind) -> Int {
+  match kind {
+    OpenPart, OpenBrace, OpenBracket, OpenParen -> 1
+    ClosePart, CloseBrace, CloseBracket, CloseParen -> -1
+    _ -> 0
+  }
+}

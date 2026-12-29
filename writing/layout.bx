@@ -1,0 +1,492 @@
+/*
+  The layout of `terraform fmt`: two spaces for each level, one space around `=` and signs,
+  and the `=` and the comments of lines that follow each other below each other. Only
+  spaces change; line breaks stay as they are.
+
+  With `clean_up` the older ways to write something change too, as Terraform does it:
+  "$\{city}" becomes `city`, the labels of blocks get quotes, and the type of a variable is
+  written as today.
+*/
+
+import syntax.source.{from_of, to_of}
+import syntax.tree.{piece_of}
+import text
+import writing.tokens.{Kind, Token, opens, tokens}
+
+type Layout {
+  // How many spaces each level gets.
+  indent: Int = 2
+
+  // Also changes older ways of writing: "$\{city}" becomes `city`.
+  clean_up: Bool = true
+}
+
+// A line has up to three parts: `city`, `= "Montreal"` and `# a comment`.
+private type Line {
+  first: Int
+
+  // Where the second and the third part start, or `end` without one.
+  assign: Int
+  comment: Int
+  end: Int
+}
+
+private type Formatter {
+  how: Layout
+
+  // How many spaces every line gets more, but the first.
+  base: Int
+
+  // The text, and at its end what was added to it.
+  text: String
+  all: List[Token]
+
+  // The spaces before each token.
+  before: List[Int] = []
+
+  // How many brackets each level opened.
+  levels: List[Int] = []
+
+  // How wide the first part of each line is, and all of it up to the comment.
+  widths: List[Int] = []
+  lines: List[Line] = []
+
+  var fn run(self) -> String {
+    var first = 0
+    let n = self.all.len()
+    for i in 0..n {
+      self.before.push(0)
+    }
+    while first < n {
+      let line = self.line_from(first)
+      self.indent(line)
+      self.spaces(line.first, line.assign)
+      if line.assign < line.comment {
+        self.before[line.assign] = 1
+        self.spaces(line.assign, line.comment)
+      }
+      self.lines.push(line)
+      first = line.end
+    }
+    self.columns(false)
+    self.columns(true)
+    self.written()
+  }
+
+  private fn line_from(self, first: Int) -> Line {
+    let n = self.all.len()
+    var end = first
+    while end < n {
+      let kind = self.all[end].kind
+      end++
+      if kind == tokens.NewLine or kind == tokens.LineComment and self.breaks(end - 1) {
+        break
+      }
+    }
+
+    var comment = end
+    if end - first > 1 {
+      match self.all[end - 1].kind {
+        LineComment, Comment -> comment = end - 1
+        _ -> {}
+      }
+    }
+
+    // `= [` opens more than it closes: then the line has no second part.
+    var assign = first + 1
+    while assign < comment and self.all[assign].kind != tokens.Set {
+      assign++
+    }
+    if assign < comment {
+      var open = 0
+      for i in assign..comment {
+        open += opens(self.all[i].kind)
+      }
+      if open != 0 {
+        assign = comment
+      }
+    } else {
+      assign = comment
+    }
+    Line(first, assign, comment, end)
+  }
+
+  // Whether a comment has the line break in it.
+  private fn breaks(self, i: Int) -> Bool {
+    self.text.byte(self.all[i].to - 1) == 10
+  }
+
+  private var fn indent(self, line: Line) {
+    let first = line.first
+    if self.all[first].kind == tokens.NewLine {
+      return
+    }
+    var open = 0
+    for i in first..line.comment {
+      let kind = self.all[i].kind
+      open += opens(kind)
+      if kind == tokens.OpenLong and i < line.assign {
+        break
+      }
+    }
+
+    if open < 0 {
+      var closed = -open
+      while closed > 0 and self.levels.len() > 0 {
+        let last = self.levels.len() - 1
+        if closed < self.levels[last] {
+          self.levels[last] -= closed
+          break
+        }
+        closed -= self.levels[last]
+        let _ = self.levels.pop()
+      }
+    }
+    self.before[first] = self.how.indent * self.levels.len() + (first > 0 ? self.base : 0)
+    if open > 0 {
+      self.levels.push(open)
+    }
+  }
+
+  // The spaces between the tokens of one part of a line.
+  private var fn spaces(self, first: Int, end: Int) {
+    var before = tokens.Nothing
+    for i in first..end - 1 {
+      let kind = self.all[i].kind
+      if self.apart(before, i, self.all[i + 1].kind) {
+        self.before[i + 1] = 1
+      }
+      before = kind
+    }
+  }
+
+  // Whether a space goes after a token. The first rule that knows, says.
+  private fn apart(self, before: Kind, i: Int, after: Kind) -> Bool {
+    let kind = self.all[i].kind
+    match after {
+      NewLine, Dot, Comma, Dots, Letters, CloseQuote, CloseLong -> return false
+      OpenParen, Colons -> {
+        if kind == tokens.Name {
+          return false
+        }
+      }
+      _ -> {}
+    }
+
+    match kind {
+      Dot, Letters, OpenQuote, OpenLong, Bang -> return false
+      Colons -> return after != tokens.Name
+      Comma -> return true
+      Name -> {
+        // `for x in [a]` isn't the item `a` of `in`.
+        if before == tokens.Name and self.is_in(i) {
+          return true
+        }
+        if after == tokens.OpenBracket {
+          return false
+        }
+      }
+      Digits -> {
+        if after == tokens.OpenBracket {
+          return false
+        }
+      }
+      Minus -> match before {
+        // Then it's the sign of a number.
+        Nothing, OpenParen, OpenBrace, OpenBracket, Set, Colon, Comma, Question, Sign, Minus, Bang -> return false
+        _ -> return true
+      }
+      OpenBrace -> return after != tokens.CloseBrace
+      OpenPart -> return after == tokens.OpenBrace
+      ClosePart -> {
+        if after == tokens.OpenPart or after == tokens.OpenBracket {
+          return false
+        }
+      }
+      CloseBrace -> {
+        if after == tokens.ClosePart {
+          return true
+        }
+      }
+      _ -> {}
+    }
+
+    if after == tokens.CloseBrace {
+      return true
+    }
+    if after == tokens.OpenBracket and opens(kind) < 0 {
+      return false
+    }
+    opens(kind) <= 0 and opens(after) >= 0
+  }
+
+  private fn is_in(self, i: Int) -> Bool {
+    let t = self.all[i]
+    t.to - t.from == 2 and self.text.byte(t.from) == 105 and self.text.byte(t.from + 1) == 110
+  }
+
+  // Puts the second parts below each other, or the comments: those of lines that follow
+  // each other.
+  private var fn columns(self, comments: Bool) {
+    var start = -1
+    var widest = 0
+    for i in 0..self.lines.len() {
+      let line = self.lines[i]
+      if comments ? line.comment == line.end : line.assign == line.comment {
+        self.align(start, i, widest, comments)
+        start = -1
+        widest = 0
+        if not comments {
+          self.widths.push(0)
+        }
+        continue
+      }
+      let width = comments ? self.width(line.first, line.comment) : self.width(line.first, line.assign)
+      if comments {
+        self.widths[i] = width
+      } else {
+        self.widths.push(width)
+      }
+      if start < 0 {
+        start = i
+      }
+      if width > widest {
+        widest = width
+      }
+    }
+    self.align(start, self.lines.len(), widest, comments)
+  }
+
+  private var fn align(self, start: Int, end: Int, widest: Int, comments: Bool) {
+    if start < 0 {
+      return
+    }
+    for i in start..end {
+      let line = self.lines[i]
+      self.before[comments ? line.comment : line.assign] = widest - self.widths[i] + 1
+    }
+  }
+
+  private fn width(self, first: Int, end: Int) -> Int {
+    var out = 0
+    for i in first..end {
+      let t = self.all[i]
+      out += self.before[i] + letters(self.text, t.from, t.to)
+    }
+    out
+  }
+
+  private fn written(self) -> String {
+    var parts: List[String] = []
+    if self.text.starts_with("\u{FEFF}") {
+      parts.push("\u{FEFF}")
+    }
+    for i in 0..self.all.len() {
+      let spaces = self.before[i]
+      if spaces > 0 {
+        parts.push(spaces == 1 ? " " : " ".repeat(spaces))
+      }
+      parts.push(self.text.slice(self.all[i].from, self.all[i].to))
+    }
+    parts.join("")
+  }
+}
+
+// How many letters people see in a piece of a text.
+private fn letters(s: String, from: Int, to: Int) -> Int {
+  for i in from..to {
+    if s.byte(i) >= 128 {
+      return text.grapheme_count(s.slice(from, to))
+    }
+  }
+  to - from
+}
+
+// ================================================================ older ways of writing
+
+private type Cleaner {
+  text: String
+  all: List[Token]
+
+  // What is added: its pieces stand behind the text.
+  more: List[String] = []
+  size: Int
+  out: List[Token] = []
+
+  // The next token that isn't in `out` yet.
+  next: Int = 0
+
+  private var fn add(self, kind: Kind, piece: String) {
+    self.more.push(piece)
+    self.out.push(Token(kind, self.size, self.size + piece.len()))
+    self.size += piece.len()
+  }
+
+  // Copies up to the token that starts here.
+  var fn copy_to(self, at: Int) {
+    while self.next < self.all.len() and self.all[self.next].from < at {
+      self.out.push(self.all[self.next])
+      self.next += 1
+    }
+  }
+
+  var fn body(self, body: tree.Body, around: List[String]) {
+    var a = 0
+    for b in body.blocks {
+      while a < body.attributes.len() and from_of(body.attributes[a].at) < from_of(b.at) {
+        self.attribute(body.attributes[a], around)
+        a++
+      }
+      self.header(b)
+      var inside = around
+      inside.push(b.kind)
+      self.body(b.body, inside)
+    }
+    while a < body.attributes.len() {
+      self.attribute(body.attributes[a], around)
+      a++
+    }
+  }
+
+  // The labels in quotes, and no comments among them.
+  private var fn header(self, b: tree.Block) {
+    self.copy_to(to_of(b.at))
+    for label in b.labels {
+      self.add(tokens.OpenQuote, "\"")
+      self.add(tokens.Letters, self.label(label))
+      self.add(tokens.CloseQuote, "\"")
+    }
+    while self.all[self.next].from < b.open {
+      self.next += 1
+    }
+  }
+
+  private fn label(self, label: tree.Label) -> String {
+    let from = from_of(label.at)
+    self.text.byte(from) == 34 ? self.text.slice(from + 1, to_of(label.at) - 1) : label.text
+  }
+
+  private var fn attribute(self, a: tree.Attribute, around: List[String]) {
+    let piece = piece_of(a.value)
+    self.copy_to(from_of(piece))
+    var end = self.next
+    while end < self.all.len() and self.all[end].from < to_of(piece) {
+      end++
+    }
+    if around.len() == 1 and around[0] == "variable" and a.name == "type" {
+      self.type(end)
+    } else {
+      self.value(end)
+    }
+    self.next = end
+  }
+
+  private var fn keep(self, from: Int, to: Int) {
+    for i in from..to {
+      self.out.push(self.all[i])
+    }
+  }
+
+  // "$\{city}" becomes `city`, when nothing else is in the quotes.
+  private var fn value(self, end: Int) {
+    var from = self.next + 2
+    var to = end - 2
+    if not self.is_only_part(end) {
+      self.keep(self.next, end)
+      return
+    }
+    while from < to and self.all[from].kind == tokens.NewLine {
+      from++
+    }
+    while to > from and self.all[to - 1].kind == tokens.NewLine {
+      to -= 1
+    }
+
+    // On more than one line it needs brackets.
+    var lines = false
+    for i in from..to {
+      let kind = self.all[i].kind
+      lines = lines or kind == tokens.NewLine or kind == tokens.LineComment
+    }
+    let has_brackets = self.all[from].kind == tokens.OpenParen and self.all[to - 1].kind == tokens.CloseParen
+    if lines and not has_brackets {
+      self.add(tokens.OpenParen, "(")
+    }
+    self.keep(from, to)
+    if lines and not has_brackets {
+      self.add(tokens.CloseParen, ")")
+    }
+  }
+
+  private fn is_only_part(self, end: Int) -> Bool {
+    let first = self.next
+    if end - first < 5 or self.all[first].kind != tokens.OpenQuote or self.all[first + 1].kind != tokens.OpenPart {
+      return false
+    }
+    if self.all[end - 2].kind != tokens.ClosePart or self.all[end - 1].kind != tokens.CloseQuote {
+      return false
+    }
+    if self.text.byte(self.all[first + 1].from) == 37 {
+      return false
+    }
+    var quotes = 0
+    for i in first + 2..end - 2 {
+      match self.all[i].kind {
+        OpenQuote -> quotes += 1
+        CloseQuote -> quotes -= 1
+        OpenPart, ClosePart, Letters -> {
+          if quotes == 0 {
+            return false
+          }
+        }
+        _ -> {}
+      }
+    }
+    true
+  }
+
+  // `list` becomes `list(any)`, and "list" `list(string)`.
+  private var fn type(self, end: Int) {
+    let count = end - self.next
+    let word = count == 1 or count == 3 ? self.all[self.next + count / 2] : Token(tokens.Nothing, 0, 0)
+    let name = self.text.slice(word.from, word.to)
+    if count == 1 and word.kind == tokens.Name and (name == "list" or name == "map" or name == "set") {
+      self.of(name, "any")
+    } else if word.kind == tokens.Letters and name == "string" {
+      self.add(tokens.Name, name)
+    } else if word.kind == tokens.Letters and (name == "list" or name == "map") {
+      self.of(name, "string")
+    } else {
+      self.keep(self.next, end)
+    }
+  }
+
+  private var fn of(self, name: String, item: String) {
+    self.add(tokens.Name, name)
+    self.add(tokens.OpenParen, "(")
+    self.add(tokens.Name, item)
+    self.add(tokens.CloseParen, ")")
+  }
+}
+
+// ================================================================ all of it
+
+// A text that was read already, in the usual layout.
+fn laid_out(s: String, body: tree.Body, how: Layout) -> String {
+  let all = tokens(s)
+  if not how.clean_up {
+    var plain = Formatter(how, 0, s, all)
+    return plain.run()
+  }
+  var cleaner = Cleaner(s, all, size: s.len())
+  cleaner.body(body, [])
+  cleaner.copy_to(s.len() + 1)
+  var formatter = Formatter(how, 0, cleaner.more.len() == 0 ? s : s + cleaner.more.join(""), cleaner.out)
+  formatter.run()
+}
+
+// A piece that goes behind something in a line which has `base` spaces before it.
+fn laid_out_piece(s: String, indent: Int, base: Int) -> String {
+  var formatter = Formatter(Layout(indent), base, s, tokens(s))
+  formatter.run()
+}

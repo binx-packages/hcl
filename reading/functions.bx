@@ -1,0 +1,79 @@
+/*
+  Functions that a file writes itself:
+
+    function "with_taxes" \{
+      params = [price]
+      result = price * 1.14975
+    }
+
+  `variadic_param = rest` takes any number of arguments after the others.
+*/
+
+import functions.own.{Function, Param, Signature}
+import reading.body.{Body}
+import reading.expression.{node_of, source_of}
+import reading.schema.{Schema}
+import syntax.source.{Report}
+import values.value
+
+type Written {
+  functions: List[Function]
+
+  // The body without the blocks of functions.
+  rest: Body
+}
+
+// The functions in the blocks of this kind.
+fn written_functions(body: Body, kind: String) -> Written! {
+  let found = body.partial(Schema().block(kind, ["name"]))
+  var out: List[Function] = []
+  var report = Report()
+  for block in found.blocks {
+    let name = block.label(0)
+    let inside = block.body.content(Schema().required("params").required("result").optional("variadic_param")) catch e {
+      report.add_error(e)
+      continue
+    }
+    var how = Signature()
+    var names: Map[String, Bool] = {}
+    for a in inside.attributes {
+      match a.name {
+        "params" -> {
+          let items = a.value.list() catch e {
+            report.add_error(e)
+            continue
+          }
+          for item in items {
+            match item.keyword() {
+              some(word) -> {
+                if names.has(word) {
+                  report.add_error(item.refuse("the argument `{word}` comes twice"))
+                }
+                names[word] = true
+                how.takes.push(Param(word, value.AnyType, nullable: true))
+              }
+              none -> report.add_error(item.refuse("here goes the name of an argument, without quotes"))
+            }
+          }
+        }
+        "variadic_param" -> match a.value.keyword() {
+          some(word) -> how.rest = Param(word, value.AnyType, nullable: true)
+          none -> report.add_error(a.value.refuse("here goes the name of an argument, without quotes"))
+        }
+        _ -> {}
+      }
+    }
+    match inside.attribute("result") {
+      some(a) -> {
+        var made = Function(name, fn(_) => value.NOTHING, how)
+        made.body = own.Body(source_of(a.value), node_of(a.value))
+        out.push(made)
+      }
+      none -> {}
+    }
+  }
+  if not report.is_empty() {
+    return report.failure()
+  }
+  Written(out, found.rest)
+}

@@ -1,0 +1,207 @@
+/*
+  Files and values from a stranger: none of them stops the program, takes long, or takes
+  much memory.
+*/
+
+import functions.builtin
+import hcl
+import process
+import time
+
+// Values that go wrong in many ways, as a file writes them.
+let NASTY = [
+  "null",
+  "-1",
+  "1.5",
+  "1e300",
+  "99999999999999999999",
+  "true",
+  "\"\"",
+  "\"é\"",
+  "\"éééééééééééééééééééééééé👨‍👩‍👧\"",
+  "\"é%é %d %s %[9é\"",
+  "\"(é[\"",
+  "\"\\u0000\\n\"",
+  "[]",
+  "\{}",
+  "[null, \"é\", 1]",
+  "[[1], \{a = []}]",
+  "\{\"é\" = [\"é\"], b = null}",
+  "toset([\"é\", \"a\"])",
+]
+
+// Every function of the package with every pair of them, and some threes.
+fn test_no_function_stops_the_program() -> ! {
+  let scope = hcl.scope().standard()
+  var count = 0
+  for f in builtin.ALL {
+    let name = f.text()
+    for a in NASTY {
+      count += tried("{name}({a})", scope)
+      for b in NASTY {
+        count += tried("{name}({a}, {b})", scope)
+      }
+    }
+    for a in NASTY.slice(5, 12) {
+      for b in NASTY.slice(3, 9) {
+        for c in NASTY.slice(7, 9) {
+          count += tried("{name}({a}, {b}, {c})", scope)
+        }
+      }
+    }
+  }
+  assert(count > 40_000)
+}
+
+private fn tried(text: String, scope: hcl.Scope) -> Int {
+  match hcl.evaluate(text, scope) {
+    ok(_) -> {}
+    err(e) -> assert(e.message.starts_with("line 1, column "))
+  }
+  1
+}
+
+// ================================================================ time and memory
+
+/*
+  Does the work in a process of its own with 512 MB: one that takes more is stopped, and
+  gives no answer. It has 10 seconds.
+*/
+private fn within(name: String, work: fn() -> String) -> String {
+  let answers: Channel[String] = channel(1)
+  let start = time.now_ms()
+  let _ = spawn alone(work, answers)
+  let said = match answers.receive_within(20_000) {
+    Message(said) -> said
+    TimedOut, Closed -> "no answer"
+  }
+  let took = time.now_ms() - start
+  assert(said != "no answer", "{name}: no answer, so too much time or memory")
+  assert(took < 10_000, "{name}: {took} ms")
+  said
+}
+
+private fn alone(work: fn() -> String, answers: Channel[String]) {
+  process.limit_memory("512 MB")
+  answers.send(work())
+}
+
+private fn said[T](got: T!) -> String {
+  match got {
+    ok(_) -> ""
+    err(e) -> e.message
+  }
+}
+
+// One megabyte of something that opens and never closes, or that goes on and on.
+fn test_a_megabyte_of_each_sign() {
+  for one in [
+    "(", "[", "\{", "!", "-", "a(", "a[", "a.", "a[*].", "a.*.", "\"$\{", "\"%\{if a}", "\"%\{for a in b}", "[for a in ",
+    "\{for a in b:c=>", "a?", "a?b:", "1+", "1", "1.", "a", "é", "\"", "\\", "/*", "/**/", "#", "~", "$\{", "\"$\{\"",
+    "<<A\n", "<<-A\n$\{", "a=<<A\n", "a=1\n", "a \{\n", "a \"b\" \{\n", "a=[\n", "a=\{\n", "}\n", "a\n", "=\n", "\n", " ", "\r",
+    "a=\"$\{a}\"\n", "a=\"\\u0041\"\n", "a=\"\\", "a=<<-A\n $\{", "0", ",", "a,", "::", "a::", "...", ".", "a=a.0.", "a=1e",
+  ] {
+    let whole = one.repeat(1_000_000 / one.len())
+    let _ = within("file of {one}", fn() => said(hcl.parse(whole)))
+    let _ = within("value of {one}", fn() => said(hcl.parse("a = " + whole)))
+    let _ = within("template of {one}", fn() => said(hcl.parse_template(whole)))
+    let _ = within("layout of {one}", fn() => said(hcl.format(whole)))
+  }
+}
+
+fn test_a_megabyte_of_json() {
+  for one in ["[", "\{\"a\":", "[[],", "1", "-", "\"", "\"\\u0041", "\\", "[1,", "\"a\",", "\{", "}", " ", "1e", "true"] {
+    let whole = one.repeat(1_000_000 / one.len())
+    let _ = within("json of {one}", fn() => said(hcl.parse_with(whole, hcl.Reading(syntax: "json"))))
+    let _ = within("json in {one}", fn() => said(hcl.parse_with("\{\"a\": " + whole, hcl.Reading(syntax: "json"))))
+  }
+}
+
+// Names that are all different: a repeated one must be found without comparing all pairs.
+fn test_many_names() {
+  var lines: List[String] = []
+  for i in 0..50_000 {
+    lines.push("a{i} = {i}\nb \"c{i}\" \{\n}\n")
+  }
+  let whole = lines.join("")
+  assert_eq(within("names", fn() => said(hcl.parse(whole))), "")
+  assert_eq(within("layout", fn() => said(hcl.format(whole))), "")
+  assert_eq(within("json", fn() => said(hcl.to_json(whole))), "")
+  assert_eq(within("fill", fn() {
+    let got: Map[String, Int]! = hcl.decode(whole.replace("b \"", "# b \"").replace("\{\n}", ""))
+    said(got)
+  }), "")
+}
+
+// ================================================================ evaluating
+
+private fn evaluated(text: String) -> String {
+  within(text, fn() => said(hcl.evaluate(text, hcl.scope().standard())))
+}
+
+fn test_work_has_a_limit() {
+  let r = "range(1000)"
+  for text in [
+    // Loops in loops.
+    "[for a in {r}: [for b in {r}: [for c in {r}: [for d in {r}: 1]]]]",
+    "length([for a in {r}: [for b in {r}: [for c in {r}: a + b + c]]])",
+    "\"%\{ for a in {r} }%\{ for b in {r} }%\{ for c in {r} }x%\{ endfor }%\{ endfor }%\{ endfor }\"",
+    "\{for a in {r}: \"x\" => [for b in {r}: [for c in {r}: b]]...}",
+
+    // Lists of lists, which are small only while nobody writes them out.
+    "jsonencode([for a in {r}: [for b in {r}: {r}]])",
+    "setproduct({r}, {r}, {r})",
+    "setproduct({r}, {r}, {r}, {r}, {r}, {r}, {r}, {r}, {r})",
+
+    // Texts that grow.
+    "join(join(\",\", {r}), {r})",
+    "replace(replace(join(\"a\", {r}), \"a\", join(\"a\", {r})), \"a\", join(\"a\", {r}))",
+    "format(\"%999999999d\", 1)",
+    "range(1e18)",
+    "range(0, 1, 1e-18)",
+    "pow(10, 1e9)",
+    "1e999999999 * 1e999999999",
+    "1e-999999999",
+    "indent(999999999, \"a\\nb\")",
+    "chunklist({r}, 1e30)",
+    "substr(\"abc\", 1e30, 1)",
+    "log(1e300, 1e-300)",
+    "parseint(join(\"\", {r}), 10)",
+  ] {
+    let _ = evaluated(text)
+  }
+}
+
+// A function of a file that calls itself, or one that doubles what it gets.
+fn test_functions_of_a_file() -> ! {
+  let file = hcl.parse("""
+    function "again" \{
+      params = [x]
+      result = again(x)
+    }
+
+    function "twice" \{
+      params = [x]
+      result = [x, x]
+    }
+
+    function "both" \{
+      params = [x]
+      result = [both(x), both(x)]
+    }
+    """)
+  let scope = hcl.scope().functions(hcl.written_functions(file, "function")?.functions)
+  for text in ["again(1)", "both(1)", "twice(".repeat(40) + "1" + ")".repeat(40), "\"$\{" + "twice(".repeat(40) + "1" + ")".repeat(40) + "[0]}\""] {
+    let said = within(text, fn() => said(hcl.evaluate(text, scope)))
+    assert(said != "", text)
+  }
+}
+
+fn test_the_limits_can_change() -> ! {
+  let scope = hcl.scope().standard()
+  assert_eq(said(hcl.evaluate("[for a in range(100): a]", scope.limit(50))), "line 1, column 11: `range`: the answer would be too large (`limit` on the scope)")
+  assert_eq(said(hcl.evaluate("[for a in range(100): a]", scope.limit(0))), "")
+  assert_eq(said(hcl.parse_with("a = [1]\n", hcl.Reading(depth: 2))), "")
+  assert_eq(said(hcl.parse_with("a = [[1]]\n", hcl.Reading(depth: 2))), "line 1, column 7: this is nested more than 2 levels deep (the setting `depth`)")
+  assert_eq(said(hcl.parse_with("a = 1\n", hcl.Reading(size: 5))), "line 1, column 1: this text has 6 bytes, more than 5 (the setting `size`)")
+}

@@ -1,0 +1,137 @@
+/*
+  One step into a value: `v.name` and `v[key]`.
+*/
+
+import syntax.source.{did_you_mean}
+import values.convert.{converted}
+import values.numbers
+import values.value.{Fields, Type, Value}
+
+// `v.name`
+fn field_of(v: Value, name: String) -> Value! {
+  match v {
+    Object(fields) -> named(fields, name, "attribute")
+    Mapped(_, fields) -> named(fields, name, "element")
+    Marked(inside, marks) -> field_of(inside, name)?.marked(marks)
+    Null(_) -> return Invalid("this is null, so it has no `{name}`")
+    Unknown(kind) -> value.Unknown(type_at(kind, name))
+    Listed(_, _), SetOf(_, _), Tuple(_) -> return Invalid("this is a list, which has no `{name}`: take one item with `[0]`, or `{name}` of each with `[*].{name}`")
+    _ -> return Invalid("this is {v.kind().described()}, which has no `{name}`")
+  }
+}
+
+private fn named(fields: Fields, name: String, what: String) -> Value! {
+  match fields.get(name) {
+    some(found) -> found
+    none -> return Invalid("there's no {what} `{name}` here{among(fields.names, name)}")
+  }
+}
+
+private fn among(names: List[String], name: String) -> String {
+  if names.len() == 0 {
+    return ": it's empty"
+  }
+  let all = names.len() > 10 ? "" : ": there is {names.join(", ")}"
+  did_you_mean(name, names, all)
+}
+
+// The type of `v.name` for a `v` that isn't known.
+private fn type_at(kind: Type, name: String) -> Type! {
+  match kind {
+    AnyType -> kind
+    MapType(of) -> of
+    ObjectType(fields) -> {
+      var names: List[String] = []
+      for f in fields {
+        if f.name == name {
+          return f.of
+        }
+        names.push(f.name)
+      }
+      return Invalid("there's no attribute `{name}` here{among(names, name)}")
+    }
+    _ -> return Invalid("this is {kind.described()}, which has no `{name}`")
+  }
+}
+
+// `v[key]`
+fn index_of(v: Value, key: Value) -> Value! {
+  match v {
+    Marked(inside, marks) -> return index_of(inside, key)?.marked(marks)
+    Null(_) -> return Invalid("this is null, so it has no items")
+    _ -> {}
+  }
+  match key {
+    Marked(inside, marks) -> return index_of(v, inside)?.marked(marks)
+    Null(_) -> return Invalid("null can't be the place of an item")
+    Unknown(_) -> return unknown_item(v)
+    _ -> {}
+  }
+  match v {
+    Tuple(items) -> items[place_in(key, items.len())]
+    Listed(_, items) -> items[place_in(key, items.len())]
+    Object(fields) -> named(fields, name_in(key), "attribute")
+    Mapped(_, fields) -> named(fields, name_in(key), "element")
+    SetOf(_, _) -> return Invalid("a set has no order, so no places: `tolist` makes a list of it")
+    Unknown(kind) -> item_of(kind, key)
+    _ -> return Invalid("this is {v.kind().described()}, which has no items")
+  }
+}
+
+private fn name_in(key: Value) -> String! {
+  let name = converted(key, value.TextType) catch _ {
+    return Invalid("here goes the name of an attribute, not {key.kind().described()}")
+  }
+  name.text() ?? ""
+}
+
+private fn place_in(key: Value, count: Int) -> Int! {
+  let number = converted(key, value.NumberType) catch _ {
+    return Invalid("the items of a list have numbers, from 0, and this is {key.kind().described()}")
+  }
+  let digits = number.digits() ?? ""
+  match number.int() {
+    some(i) -> {
+      if i < 0 {
+        return Invalid("the first item is 0, and there's none at {i}")
+      }
+      if i >= count {
+        return Invalid(count == 0 ? "there's no item {i}: the list is empty" : "there's no item {i}: the list has {count}, and the last is {count - 1}")
+      }
+      i
+    }
+    none -> return Invalid(numbers.is_whole(digits) ? "there's no item with a number like this" : "the place of an item is a whole number, not {digits}")
+  }
+}
+
+// Some item of a known list, or an item of an unknown one.
+private fn unknown_item(v: Value) -> Value! {
+  match v {
+    Listed(of, _) -> value.Unknown(of)
+    Mapped(of, _) -> value.Unknown(of)
+    Tuple(_), Object(_) -> value.Unknown(value.AnyType)
+    Unknown(kind) -> item_of(kind, value.Unknown(value.AnyType))
+    _ -> return Invalid("this is {v.kind().described()}, which has no items")
+  }
+}
+
+private fn item_of(kind: Type, key: Value) -> Value! {
+  match kind {
+    AnyType -> value.Unknown(kind)
+    ListType(of) -> value.Unknown(of)
+    MapType(of) -> value.Unknown(of)
+    TupleType(items) -> {
+      if not key.is_known() {
+        return value.Unknown(value.AnyType)
+      }
+      value.Unknown(items[place_in(key, items.len())])
+    }
+    ObjectType(_) -> {
+      if not key.is_known() {
+        return value.Unknown(value.AnyType)
+      }
+      value.Unknown(type_at(kind, name_in(key)))
+    }
+    _ -> return Invalid("this is {kind.described()}, which has no items")
+  }
+}

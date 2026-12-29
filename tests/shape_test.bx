@@ -1,0 +1,152 @@
+// Reading a body with a described shape, and types written in a file.
+
+import answering
+import hcl
+
+fn message[T](got: T!) -> String {
+  match got {
+    ok(_) -> "no failure"
+    err(e) -> e.message
+  }
+}
+
+fn read(text: String, shape: hcl.Shape) -> String {
+  match hcl.parse(text) {
+    ok(body) -> match shape.read(body, hcl.scope().standard()) {
+      ok(v) -> answering.shown(v)
+      err(e) -> e.message
+    }
+    err(e) -> e.message
+  }
+}
+
+fn cafe() -> hcl.Shape {
+  hcl.shape().label("name").required("seats", hcl.NUMBER)
+}
+
+let CAFES = """
+cafe "plateau" \{
+  seats = 24
+}
+
+cafe "laval" \{
+  seats = "8"
+}
+"""
+
+fn test_attributes() {
+  let shape = hcl.shape()
+    .required("city", hcl.STRING)
+    .optional("note", hcl.STRING)
+    .default("seats", hcl.NUMBER, hcl.value_of(20))
+    .constant("country", hcl.value_of("Canada"))
+    .named("land")
+  assert_eq(read("city = \"Laval\"\n", shape), "\{\"city\":\"Laval\",\"land\":\"Canada\",\"note\":null(string),\"seats\":20}")
+  assert_eq(read("city = 5\nseats = null\nnote = \"x\"\n", shape), "\{\"city\":\"5\",\"land\":\"Canada\",\"note\":\"x\",\"seats\":20}")
+  assert_eq(shape.type().text(), "object(\{city = string, land = string, note = string, seats = number})")
+  assert_eq(read("", shape), "line 1, column 1: the attribute `city` is required, and it isn't here")
+  assert_eq(read("city = []\nseats = \"many\"\n", shape), "line 1, column 8: `city`: a string is required\nline 2, column 9: `seats`: a number is required")
+}
+
+fn test_a_check_of_the_program() {
+  let even = fn(v: hcl.Value) -> hcl.Value! {
+    if (v.int() ?? 0) % 2 == 1 {
+      return Invalid("an even number is required")
+    }
+    hcl.value_of((v.int() ?? 0) / 2)
+  }
+  let shape = hcl.shape().required("seats", hcl.NUMBER).then(even)
+  assert_eq(read("seats = 8\n", shape), "\{\"seats\":4}")
+  assert_eq(read("seats = 7\n", shape), "line 1, column 9: `seats`: an even number is required")
+
+  // On a label and on blocks.
+  let upper = fn(v: hcl.Value) -> hcl.Value! => hcl.value_of((v.text() ?? "").upper())
+  assert_eq(read("cafe \"a\" \{\n}\n", hcl.shape().block_list("cafe", hcl.shape().label("name").then(upper))), "\{\"cafe\":list(object(\{name=string}))[\{\"name\":\"A\"}]}")
+  let refused = fn(_v: hcl.Value) -> hcl.Value! {
+    return Invalid("too many")
+  }
+  assert_eq(read(CAFES, hcl.shape().block_list("cafe", cafe()).then(refused)), "line 1, column 1: too many")
+  assert_eq(read("", hcl.shape().block_list("cafe", cafe()).then(refused)), "line 1, column 1: too many")
+
+  // Nothing was added yet, so there's nothing to change.
+  assert_eq(read("", hcl.shape().named("x")), "\{}")
+  assert_eq(read("a = 1\n", hcl.shape().optional("a", hcl.NUMBER).between(1, 1)), "\{\"a\":1}")
+}
+
+fn test_the_ways_of_blocks() {
+  let of = "object(\{name=string,seats=number})"
+  let a = "\{\"name\":\"plateau\",\"seats\":24}"
+  let b = "\{\"name\":\"laval\",\"seats\":8}"
+  assert_eq(read(CAFES, hcl.shape().block_list("cafe", cafe())), "\{\"cafe\":list({of})[{a},{b}]}")
+  assert_eq(read("", hcl.shape().block_list("cafe", cafe())), "\{\"cafe\":list({of})[]}")
+  assert_eq(read("", hcl.shape().block("cafe", cafe())), "\{\"cafe\":null({of})}")
+  assert_eq(read("cafe \"plateau\" \{\n seats = 24\n}\n", hcl.shape().block("cafe", cafe())), "\{\"cafe\":{a}}")
+  assert_eq(read(CAFES, hcl.shape().block("cafe", cafe())), "line 5, column 1: a block `cafe` can come only once")
+  assert_eq(read(CAFES, hcl.shape().blocks("cafe", hcl.AsSet, cafe())), "\{\"cafe\":set({of})[{b},{a}]}")
+  assert_eq(read(CAFES, hcl.shape().blocks("cafe", hcl.AsTuple, cafe())), "\{\"cafe\":[{a},{b}]}")
+
+  let seats = hcl.shape().required("seats", hcl.NUMBER)
+  assert_eq(read(CAFES, hcl.shape().block_map("cafe", ["name"], seats)), "\{\"cafe\":map(object(\{seats=number}))\{\"laval\":\{\"seats\":8},\"plateau\":\{\"seats\":24}}}")
+  assert_eq(read("", hcl.shape().block_map("cafe", ["name"], seats)), "\{\"cafe\":map(object(\{seats=number}))\{}}")
+  assert_eq(read(CAFES, hcl.shape().block_object("cafe", ["name"], seats)), "\{\"cafe\":\{\"laval\":\{\"seats\":8},\"plateau\":\{\"seats\":24}}}")
+  assert_eq(read("{CAFES}\n{CAFES}", hcl.shape().block_map("cafe", ["name"], seats)), "line 8, column 1: a block `cafe` with this name is there already: `plateau`")
+
+  let two = "host \"web\" \"a\" \{\n x = 1\n}\nhost \"web\" \"b\" \{\n x = \"2\"\n}\nhost \"db\" \"a\" \{\n x = 3\n}\n"
+  let any = hcl.shape().required("x", hcl.ANY)
+  assert_eq(read(two, hcl.shape().block_object("host", ["kind", "name"], any)), "\{\"host\":\{\"db\":\{\"a\":\{\"x\":3}},\"web\":\{\"a\":\{\"x\":1},\"b\":\{\"x\":\"2\"}}}}")
+  let numbers = hcl.shape().required("x", hcl.NUMBER)
+  assert_eq(read(two, hcl.shape().block_map("host", ["kind", "name"], numbers)), "\{\"host\":map(map(object(\{x=number})))\{\"db\":map(object(\{x=number}))\{\"a\":\{\"x\":3}},\"web\":map(object(\{x=number}))\{\"a\":\{\"x\":1},\"b\":\{\"x\":2}}}}")
+
+  // Parts that can't be of one type.
+  let mixed = "host \{\n x = 1\n}\nhost \{\n x = [1]\n}\n"
+  assert_eq(read(mixed, hcl.shape().block_list("host", any)), "line 1, column 1: the blocks `host` don't all have the same types")
+  assert_eq(read(mixed, hcl.shape().blocks("host", hcl.AsSet, any)), "line 1, column 1: the blocks `host` don't all have the same types")
+  assert_eq(read("host \"a\" \{\n x = 1\n}\nhost \"b\" \{\n x = [1]\n}\n", hcl.shape().block_map("host", ["name"], any)), "line 1, column 1: the blocks `host` don't all have the same types")
+}
+
+fn test_a_block_of_attributes() {
+  let shape = hcl.shape().block_attributes("tags", hcl.STRING)
+  assert_eq(read("tags \{\n a = 1\n b = \"x\"\n}\n", shape), "\{\"tags\":map(string)\{\"a\":\"1\",\"b\":\"x\"}}")
+  assert_eq(read("tags \{\n a = 1\n b = []\n}\n", shape), "line 3, column 6: `b`: a string is required")
+  assert_eq(read("", shape), "\{\"tags\":null(map(string))}")
+  assert_eq(read("tags \{\n x \{\n }\n}\n", shape), "line 2, column 2: a block `x` has no place here: only attributes do, like `x = ...`")
+  let any = hcl.shape().block_attributes("tags", hcl.ANY)
+  assert_eq(read("tags \{\n a = 1\n b = []\n}\n", any), "line 1, column 1: all the values must be of one type")
+}
+
+fn test_how_many_blocks() {
+  let shape = hcl.shape().block_list("cafe", cafe())
+  assert_eq(read("", shape.between(1, -1)), "line 1, column 1: a block `cafe` is required, and it isn't here")
+  assert_eq(read(CAFES, shape.between(3, -1)), "line 1, column 1: at least 3 blocks `cafe` are required, and here are 2")
+  assert_eq(read("{CAFES}\n{CAFES}", shape.between(0, 3)), "line 12, column 1: at most 3 blocks `cafe` can come")
+}
+
+fn test_what_a_shape_says() -> ! {
+  let shape = hcl.shape()
+    .required("city", hcl.STRING)
+    .block_list("cafe", cafe())
+    .block("rule", hcl.shape().optional("port", hcl.NUMBER))
+    .blocks("set", hcl.AsSet, hcl.shape())
+    .blocks("tuple", hcl.AsTuple, hcl.shape())
+    .block_map("host", ["kind", "name"], hcl.shape())
+    .block_attributes("tags", hcl.STRING)
+  assert_eq(shape.type().text(), "object(\{cafe = list(object(\{name = string, seats = number})), city = string, host = map(map(object(\{}))), rule = object(\{port = number}), set = set(object(\{})), tags = map(string), tuple = any})")
+  assert_eq(shape.schema().names(), ["city"])
+  assert_eq(shape.schema().kinds(), ["cafe", "rule", "set", "tuple", "host", "tags"])
+
+  let text = "city = var.city\nother = var.other\ncafe \"a\" \{\n seats = max(var.seats, 5)\n}\ntags \{\n a = var.tag\n}\n"
+  var names: List[String] = []
+  for path in shape.variables(hcl.parse(text)) {
+    names.push(path.text())
+  }
+  assert_eq(names, ["var.city", "var.seats", "var.tag"])
+  assert_eq(message(shape.variables(hcl.parse("city = 1\ntags \{\n x \{\n }\n}\n"))), "line 3, column 2: a block `x` has no place here: only attributes do, like `x = ...`")
+}
+
+// `optional(number, 20)` in a type fills in what's missing.
+fn test_a_type_with_defaults() -> ! {
+  let type_of_cafe = hcl.parse_expression("object(\{name = string, seats = optional(number, 20), note = optional(string)})")?.type()
+  let shape = hcl.shape().required("cafe", type_of_cafe)
+  assert_eq(read("cafe = \{name = \"plateau\", other = 1}\n", shape), "\{\"cafe\":\{\"name\":\"plateau\",\"note\":null(string),\"seats\":20}}")
+  assert_eq(read("cafe = \{seats = 1}\n", shape), "line 1, column 8: `cafe`: .name: this is required")
+}

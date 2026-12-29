@@ -1,0 +1,435 @@
+/*
+  What a body looks like, described by a program: which attributes with which types, which
+  blocks with what in them. Reading a body with it gives one object, of a type that's known
+  before.
+
+    let cafe = hcl.shape()
+      .label("name")
+      .required("city", hcl.STRING)
+      .default("seats", hcl.NUMBER, hcl.value_of(20))
+
+    hcl.shape().block_list("cafe", cafe)
+*/
+
+import evaluating.scope.{Scope}
+import reading.body.{Attribute, Block, Body, Content}
+import reading.expression.{Path}
+import reading.schema.{Schema}
+import syntax.source.{Report}
+import values.convert.{converted}
+import values.value.{Field, Fields, Gathering, NOTHING, Type, Value, distinct}
+
+// How the blocks of a kind become one value.
+enum Many {
+  // The only one, or null. A second one is a failure.
+  Only
+  AsList
+  AsSet
+
+  // Each one keeps a type of its own.
+  AsTuple
+
+  // By their labels: `\{plateau = \{...}}`, or one level for each label.
+  AsMap
+  AsObject
+
+  // Its attributes, whose names the program doesn't know, all of one type.
+  AsAttributes
+}
+
+private enum Rule {
+  Single(of: Type, required: Bool, other: Value)
+  Blocks(rule: BlocksRule)
+  Label(place: Int)
+  Constant(given: Value)
+}
+
+private type BlocksRule {
+  how: Many
+
+  // The labels that aren't in `shape`, but make the names of a map.
+  labels: List[String]
+  shape: Shape
+  least: Int = 0
+
+  // -1: any number.
+  most: Int = -1
+}
+
+private type Entry {
+  // The name in the file, and in the result.
+  name: String
+  result: String
+  rule: Rule
+  change: fn(Value) -> Value!
+}
+
+private fn same(v: Value) -> Value! {
+  v
+}
+
+type Shape {
+  private entries: List[Entry] = []
+  private labels: List[String] = []
+
+  private fn adding(self, name: String, rule: Rule) -> Shape {
+    var out = self
+    out.entries.push(Entry(name, name, rule, same))
+    out
+  }
+
+  // An attribute that must be there.
+  fn required(self, name: String, of: Type) -> Shape {
+    self.adding(name, Single(of, true, NOTHING))
+  }
+
+  // An attribute that is null when it isn't there.
+  fn optional(self, name: String, of: Type) -> Shape {
+    self.adding(name, Single(of, false, NOTHING))
+  }
+
+  // An attribute that has another value when it isn't there, or null.
+  fn default(self, name: String, of: Type, other: Value) -> Shape {
+    self.adding(name, Single(of, false, other))
+  }
+
+  // The next label of the block, under this name.
+  fn label(self, name: String) -> Shape {
+    var out = self.adding(name, Label(self.labels.len()))
+    out.labels.push(name)
+    out
+  }
+
+  // Something that isn't in the file.
+  fn constant(self, name: String, given: Value) -> Shape {
+    self.adding(name, Constant(given))
+  }
+
+  // A block that comes at most once: null without it.
+  fn block(self, kind: String, inside: Shape) -> Shape {
+    self.blocks(kind, Only, inside)
+  }
+
+  // Any number of blocks of a kind, as a list.
+  fn block_list(self, kind: String, inside: Shape) -> Shape {
+    self.blocks(kind, AsList, inside)
+  }
+
+  // The same with a choice of what they become.
+  fn blocks(self, kind: String, how: Many, inside: Shape) -> Shape {
+    self.adding(kind, Blocks(BlocksRule(how, [], inside, 0, how == Only ? 1 : -1)))
+  }
+
+  // Blocks as a map, by labels that aren't in `inside`: `block_map("cafe", ["name"], cafe)`.
+  fn block_map(self, kind: String, labels: List[String], inside: Shape) -> Shape {
+    self.adding(kind, Blocks(BlocksRule(AsMap, labels, inside)))
+  }
+
+  // The same as an object, where each block keeps a type of its own.
+  fn block_object(self, kind: String, labels: List[String], inside: Shape) -> Shape {
+    self.adding(kind, Blocks(BlocksRule(AsObject, labels, inside)))
+  }
+
+  // A block with any attributes, all of one type, as a map: `tags \{ ... }`.
+  fn block_attributes(self, kind: String, of: Type) -> Shape {
+    self.adding(kind, Blocks(BlocksRule(AsAttributes, [], Shape([Entry("", "", Single(of, false, NOTHING), same)]), 0, 1)))
+  }
+
+  // How many blocks of the last kind there must be, and may be. -1: any number.
+  fn between(self, least: Int, most: Int) -> Shape {
+    self.changed(fn(entry) {
+      var out = entry
+      match entry.rule {
+        Blocks(rule) -> out.rule = Blocks(BlocksRule(rule.how, rule.labels, rule.shape, least, most))
+        _ -> {}
+      }
+      out
+    })
+  }
+
+  // Another name in the result for what was added last.
+  fn named(self, result: String) -> Shape {
+    self.changed(fn(entry) {
+      var out = entry
+      out.result = result
+      out
+    })
+  }
+
+  // Looks at what was added last, or changes it. A failure gets the place in the file.
+  fn then(self, change: fn(Value) -> Value!) -> Shape {
+    self.changed(fn(entry) {
+      var out = entry
+      out.change = change
+      out
+    })
+  }
+
+  private fn changed(self, how: fn(Entry) -> Entry) -> Shape {
+    var out = self
+    let last = out.entries.len() - 1
+    if last >= 0 {
+      out.entries[last] = how(out.entries[last])
+    }
+    out
+  }
+
+  // ============================================================== what it says
+
+  // The schema for `content`.
+  fn schema(self) -> Schema {
+    var out = Schema()
+    for entry in self.entries {
+      match entry.rule {
+        Single(_, required, _) -> out = required ? out.required(entry.name) : out.optional(entry.name)
+        Blocks(rule) -> {
+          var all = rule.labels
+          all.append(rule.shape.labels)
+          out = out.block(entry.name, all)
+        }
+        _ -> {}
+      }
+    }
+    out
+  }
+
+  // The type of what comes out.
+  fn type(self) -> Type {
+    var out: List[Field] = []
+    for entry in self.entries {
+      out.push(Field(entry.result, type_of(entry.rule)))
+    }
+    out.sort_by(fn(f) => f.name)
+    value.ObjectType(out)
+  }
+
+  // ============================================================== reading
+
+  // The body as one object, with every failure there is.
+  fn read(self, body: Body, scope: Scope) -> Value! {
+    self.read_block(body, [], scope)
+  }
+
+  // The variables that the body uses where this shape looks: what the scope must have.
+  fn variables(self, body: Body) -> List[Path]! {
+    var out: List[Path] = []
+    let found = body.partial(self.schema())
+    for a in found.attributes {
+      out.append(a.value.variables())
+    }
+    for entry in self.entries {
+      match entry.rule {
+        Blocks(rule) -> {
+          for b in found.blocks_of(entry.name) {
+            if rule.how == AsAttributes {
+              for a in b.body.only_attributes()? {
+                out.append(a.value.variables())
+              }
+            } else {
+              out.append(rule.shape.variables(b.body))
+            }
+          }
+        }
+        _ -> {}
+      }
+    }
+    out
+  }
+
+  // For the package: a block with its labels.
+  fn read_block(self, body: Body, labels: List[String], scope: Scope) -> Value! {
+    let found = body.content(self.schema())
+    var report = Report()
+    var out = Fields()
+    for entry in self.entries {
+      match read_entry(entry, found, body, labels, scope) {
+        ok(v) -> out.put(entry.result, v)
+        err(e) -> report.add_error(e)
+      }
+    }
+    if not report.is_empty() {
+      return report.failure()
+    }
+    value.Object(out)
+  }
+}
+
+private fn type_of(rule: Rule) -> Type {
+  match rule {
+    Single(of, _, _) -> of.plain()
+    Label(_) -> value.TextType
+    Constant(given) -> given.kind()
+    Blocks(rule) -> of_blocks(rule)
+  }
+}
+
+private fn of_blocks(rule: BlocksRule) -> Type {
+  let shape = rule.shape
+  match rule.how {
+    Only -> shape.type()
+    AsList -> value.ListType(shape.type())
+    AsSet -> value.SetType(shape.type())
+    AsMap -> {
+      var out = shape.type()
+      for _ in rule.labels {
+        out = value.MapType(out)
+      }
+      out
+    }
+    AsAttributes -> value.MapType(type_of(shape.entries[0].rule))
+    _ -> value.AnyType
+  }
+}
+
+private fn read_entry(entry: Entry, found: Content, around: Body, labels: List[String], scope: Scope) -> Value! {
+  match entry.rule {
+    Single(of, _, other) -> attribute(found.attribute(entry.name), of, other, scope, entry.change)
+    Label(place) -> changed_label(place < labels.len() ? labels[place] : "", entry.change)
+    Constant(given) -> given
+    Blocks(rule) -> blocks(found.blocks_of(entry.name), around, entry, rule, scope)
+  }
+}
+
+private fn changed_label(label: String, change: fn(Value) -> Value!) -> Value! {
+  change(value.Text(label))
+}
+
+private fn attribute(found: Attribute?, of: Type, other: Value, scope: Scope, change: fn(Value) -> Value!) -> Value! {
+  match found {
+    some(a) -> {
+      let v = a.value.evaluate(scope)
+      let made = converted(v.is_null() ? other : v, of) catch e {
+        return a.value.refuse("`{a.name}`: {e.message}")
+      }
+      change(made) catch e {
+        return a.value.refuse("`{a.name}`: {e.message}")
+      }
+    }
+    none -> change(converted(other, of))
+  }
+}
+
+private fn blocks(found: List[Block], around: Body, entry: Entry, rule: BlocksRule, scope: Scope) -> Value! {
+  let kind = entry.name
+  let how = rule.how
+  let labels = rule.labels.len()
+  let shape = rule.shape
+  let least = rule.least
+  let most = rule.most
+  if found.len() < least {
+    return around.refuse(least == 1 ? "a block `{kind}` is required, and it isn't here" : "at least {least} blocks `{kind}` are required, and here are {found.len()}")
+  }
+  if most >= 0 and found.len() > most {
+    return found[most].refuse(most == 1 ? "a block `{kind}` can come only once" : "at most {most} blocks `{kind}` can come")
+  }
+
+  var report = Report()
+  var values: List[Value] = []
+  for b in found {
+    match one_block(b, rule, scope) {
+      ok(v) -> values.push(v)
+      err(e) -> report.add_error(e)
+    }
+  }
+  if not report.is_empty() {
+    return report.failure()
+  }
+
+  let of = shape.type()
+  let made = match how {
+    Only -> values.len() == 0 ? value.Null(of) : values[0]
+    AsAttributes -> values.len() == 0 ? value.Null(value.MapType(type_of(shape.entries[0].rule))) : values[0]
+    AsList -> one_kind(values, of, found, kind)
+    AsSet -> {
+      let list = one_kind(values, of, found, kind)
+      match list {
+        Listed(x, items) -> value.SetOf(x, distinct(items))
+        _ -> list
+      }
+    }
+    AsTuple -> value.Tuple(values)
+    AsMap -> by_label(found, values, 0, labels, of, true)
+    AsObject -> by_label(found, values, 0, labels, of, false)
+  }
+  let change = entry.change
+  change(made) catch e {
+    return found.len() > 0 ? found[0].refuse(e.message) : around.refuse(e.message)
+  }
+}
+
+private fn one_block(b: Block, rule: BlocksRule, scope: Scope) -> Value! {
+  if rule.how == AsAttributes {
+    return all_attributes(b, rule.shape, scope)
+  }
+  rule.shape.read_block(b.body, b.labels.slice(rule.labels.len(), b.labels.len()), scope)
+}
+
+private fn one_kind(values: List[Value], of: Type, found: List[Block], kind: String) -> Value! {
+  if values.len() == 0 {
+    return value.Listed(of, [])
+  }
+  converted(value.Tuple(values), value.ListType(value.AnyType)) catch _ {
+    return found[0].refuse("the blocks `{kind}` don't all have the same types")
+  }
+}
+
+private fn all_attributes(b: Block, shape: Shape, scope: Scope) -> Value! {
+  let of = type_of(shape.entries[0].rule)
+  var out = Gathering()
+  for a in b.body.only_attributes()? {
+    out.add(a.name, attribute(a, of, NOTHING, scope, same))
+  }
+  converted(value.Object(out.done().fields), value.MapType(of)) catch e {
+    return b.refuse(e.message)
+  }
+}
+
+// The blocks by their labels, one level for each.
+private fn by_label(found: List[Block], values: List[Value], level: Int, levels: Int, of: Type, as_map: Bool) -> Value! {
+  var names: List[String] = []
+  var groups: List[List[Int]] = []
+  var places: Map[String, Int] = {}
+  for i in 0..found.len() {
+    let name = found[i].label(level)
+    match places[name] {
+      some(at) -> groups[at].push(i)
+      none -> {
+        places[name] = names.len()
+        names.push(name)
+        groups.push([i])
+      }
+    }
+  }
+
+  var out = Gathering()
+  var inner = of
+  for at in 0..names.len() {
+    let name = names[at]
+    var blocks_here: List[Block] = []
+    var values_here: List[Value] = []
+    for i in groups[at] {
+      blocks_here.push(found[i])
+      values_here.push(values[i])
+    }
+    if level + 1 < levels {
+      out.add(name, by_label(blocks_here, values_here, level + 1, levels, of, as_map))
+    } else {
+      if blocks_here.len() > 1 {
+        return blocks_here[1].refuse("a block `{blocks_here[1].kind}` with this name is there already: `{name}`")
+      }
+      out.add(name, values_here[0])
+    }
+  }
+  if not as_map {
+    return value.Object(out.done().fields)
+  }
+  for _ in level + 1..levels {
+    inner = value.MapType(inner)
+  }
+  if out.len() == 0 {
+    return value.Mapped(inner, Fields())
+  }
+  converted(value.Object(out.done().fields), value.MapType(value.AnyType)) catch _ {
+    return found[0].refuse("the blocks `{found[0].kind}` don't all have the same types")
+  }
+}

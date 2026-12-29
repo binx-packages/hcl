@@ -1,0 +1,1599 @@
+a = 1
+====
+a=1
+----
+a = 1
+
+====
+a=1
+----
+a = 1 b = 2
+====
+error: line 1, column 7: a value ends its line, and here follows `b`
+----
+a = 1 b = 2
+
+====
+error: line 1, column 7: a value ends its line, and here follows `b`
+----
+a {}
+====
+a[]{}
+----
+a {}
+
+====
+a[]{}
+----
+a { b = 1 }
+====
+a[]{b=1}
+----
+a { b = 1 }
+
+====
+a[]{b=1}
+----
+a { b = 1, c = 2 }
+====
+error: line 1, column 10: a block on one line has one attribute, then `}`: give each part a line of its own
+----
+a { b = 1, c = 2 }
+
+====
+error: line 1, column 10: a block on one line has one attribute, then `}`: give each part a line of its own
+----
+a { b {} }
+====
+error: line 1, column 7: a block on one line has one attribute and nothing else: put `b` on a line of its own
+----
+a { b {} }
+
+====
+error: line 1, column 7: a block on one line has one attribute and nothing else: put `b` on a line of its own
+----
+a { b = 1
+}
+====
+error: line 1, column 10: a block on one line has one attribute, then `}`: give each part a line of its own
+----
+a { b = 1
+}
+
+====
+error: line 1, column 10: a block on one line has one attribute, then `}`: give each part a line of its own
+----
+a {
+ b = 1 }
+====
+error: line 2, column 8: a value ends its line, and here follows `}`
+line 1, column 3: this `{` is never closed: the block `a` needs a `}`
+----
+a {
+ b = 1 }
+
+====
+error: line 2, column 8: a value ends its line, and here follows `}`
+line 1, column 3: this `{` is never closed: the block `a` needs a `}`
+----
+a "x" y "z" { }
+====
+a["x","y","z"]{}
+----
+a "x" y "z" { }
+
+====
+a["x","y","z"]{}
+----
+"a" = 1
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `"`: a name has no quotes
+----
+"a" = 1
+
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `"`: a name has no quotes
+----
+a "${b}" {}
+====
+error: line 1, column 3: a label is a plain text, without `${`: a `$` before a `{` is written `$$`
+----
+a "${b}" {}
+
+====
+error: line 1, column 3: a label is a plain text, without `${`: a `$` before a `{` is written `$$`
+----
+a {} b {}
+====
+error: line 1, column 6: a block ends its line: put what follows on the next one
+----
+a {} b {}
+
+====
+error: line 1, column 6: a block ends its line: put what follows on the next one
+----
+a
+{}
+====
+error: line 1, column 1: after `a` comes `=` and a value, or `{` and a block, not the end of the line
+line 2, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `{`
+----
+a
+{}
+
+====
+error: line 1, column 1: after `a` comes `=` and a value, or `{` and a block, not the end of the line
+line 2, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `{`
+----
+<BOM>a = 1
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `<`
+----
+<BOM>a = 1
+
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `<`
+----
+a = 1
+b = 2
+====
+error: line 2, column 6: a value ends its line, and here follows an invisible letter (number 13)
+----
+a = 1
+b = 2
+
+====
+a=1;b=2
+----
+a = [1
+2]
+====
+error: line 2, column 1: here goes a comma or `]`, not `2`
+----
+a = [1
+2]
+
+====
+error: line 2, column 1: here goes a comma or `]`, not `2`
+----
+a = [1,
+2,
+]
+====
+a=[1,2]
+----
+a = [1,
+2,
+]
+
+====
+a=[1,2]
+----
+a = { b = 1 c = 2 }
+====
+error: line 1, column 13: here goes a comma, a new line or `}`, not `c`
+----
+a = { b = 1 c = 2 }
+
+====
+error: line 1, column 13: here goes a comma, a new line or `}`, not `c`
+----
+a = { b = 1
+c = 2, d = 3,
+e: 4 }
+====
+a={"b":1,"c":2,"d":3,"e":4}
+----
+a = { b = 1
+c = 2, d = 3,
+e: 4 }
+
+====
+a={"b":1,"c":2,"d":3,"e":4}
+----
+a = { b =
+1 }
+====
+error: line 1, column 10: here goes a value, not the end of the line
+----
+a = { b =
+1 }
+
+====
+error: line 1, column 10: here goes a value, not the end of the line
+----
+a = { b
+= 1 }
+====
+error: line 1, column 8: here goes `=` and the value of this key, not the end of the line
+----
+a = { b
+= 1 }
+
+====
+error: line 1, column 8: here goes `=` and the value of this key, not the end of the line
+----
+a = { b = 1,, c = 2 }
+====
+error: line 1, column 13: here goes a value, not `,`
+----
+a = { b = 1,, c = 2 }
+
+====
+error: line 1, column 13: here goes a value, not `,`
+----
+a = {, b = 1 }
+====
+error: line 1, column 6: here goes a value, not `,`
+----
+a = {, b = 1 }
+
+====
+error: line 1, column 6: here goes a value, not `,`
+----
+a = (1
++
+2)
+====
+a=3
+----
+a = (1
++
+2)
+
+====
+a=3
+----
+a = 1 +
+2
+====
+error: line 1, column 8: here goes a value, not the end of the line
+line 2, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `2`
+----
+a = 1 +
+2
+
+====
+error: line 1, column 8: here goes a value, not the end of the line
+line 2, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `2`
+----
+a = <<EOT
+hello
+  world
+EOT
+====
+a="hello\n  world\n"
+----
+a = <<EOT
+hello
+  world
+EOT
+
+====
+a="hello\n  world\n"
+----
+a = <<-EOT
+    hello
+      world
+
+    x
+    EOT
+====
+a="hello\n  world\n\nx\n"
+----
+a = <<-EOT
+    hello
+      world
+
+    x
+    EOT
+
+====
+a="hello\n  world\n\nx\n"
+----
+a = <<-EOT
+    hello
+  ${1}
+	tab
+    EOT
+====
+a="   hello\n 1\ntab\n"
+----
+a = <<-EOT
+    hello
+  ${1}
+	tab
+    EOT
+
+====
+a="   hello\n 1\ntab\n"
+----
+a = <<EOT
+hello
+  EOT
+====
+a="hello\n"
+----
+a = <<EOT
+hello
+  EOT
+
+====
+a="hello\n"
+----
+a = <<EOT 
+hello
+EOT
+====
+error: line 1, column 10: a line ends after `<<EOT`: the text starts on the next one
+line 2, column 1: after `hello` comes `=` and a value, or `{` and a block, not the end of the line
+line 3, column 1: after `EOT` comes `=` and a value, or `{` and a block, not the end of the text
+----
+a = <<EOT 
+hello
+EOT
+
+====
+error: line 1, column 10: a line ends after `<<EOT`: the text starts on the next one
+line 2, column 1: after `hello` comes `=` and a value, or `{` and a block, not the end of the line
+line 3, column 1: after `EOT` comes `=` and a value, or `{` and a block, not the end of the line
+----
+a = <<EOT
+EOT
+====
+a=""
+----
+a = <<EOT
+EOT
+
+====
+a=""
+----
+a = <<EOT
+x EOT
+EOT x
+EOT
+====
+a="x EOT\nEOT x\n"
+----
+a = <<EOT
+x EOT
+EOT x
+EOT
+
+====
+a="x EOT\nEOT x\n"
+----
+a = <<EOT
+hello\n$${x} %%{y} $x %y $$x
+EOT
+====
+a="hello\\n${x} %{y} $x %y $$x\n"
+----
+a = <<EOT
+hello\n$${x} %%{y} $x %y $$x
+EOT
+
+====
+a="hello\\n${x} %{y} $x %y $$x\n"
+----
+a = [<<EOT
+hello
+EOT
+, 2]
+====
+a=["hello\n",2]
+----
+a = [<<EOT
+hello
+EOT
+, 2]
+
+====
+a=["hello\n",2]
+----
+a = "x
+y"
+====
+error: line 1, column 7: a text in quotes ends on its line: write `\n` for a line break, or use `<<END` for many lines
+line 2, column 2: this text is never closed: a `"` is missing
+----
+a = "x
+y"
+
+====
+error: line 1, column 7: a text in quotes ends on its line: write `\n` for a line break, or use `<<END` for many lines
+line 2, column 3: a text in quotes ends on its line: write `\n` for a line break, or use `<<END` for many lines
+----
+a = "${
+1
+}"
+====
+a=1
+----
+a = "${
+1
+}"
+
+====
+a=1
+----
+a = "a${~ 1 ~} b"
+====
+a="a1b"
+----
+a = "a${~ 1 ~} b"
+
+====
+a="a1b"
+----
+a = " ${~ 1 ~} "
+====
+a="1"
+----
+a = " ${~ 1 ~} "
+
+====
+a="1"
+----
+a = "${1}"
+====
+a=1
+----
+a = "${1}"
+
+====
+a=1
+----
+a = "${1}${2}"
+====
+a="12"
+----
+a = "${1}${2}"
+
+====
+a="12"
+----
+a = "$${a} %%{b} $a %b $$ %% $$$${ $"
+====
+a="${a} %{b} $a %b $$ %% $$${ $"
+----
+a = "$${a} %%{b} $a %b $$ %% $$$${ $"
+
+====
+a="${a} %{b} $a %b $$ %% $$${ $"
+----
+a = "%{ if false }x%{ endif }"
+====
+a=""
+----
+a = "%{ if false }x%{ endif }"
+
+====
+a=""
+----
+a = "%{ if true }x"
+====
+error: line 1, column 6: this `if` needs its `%{ endif }`
+----
+a = "%{ if true }x"
+
+====
+error: line 1, column 6: this `if` needs its `%{ endif }`
+----
+a = "%{ endif }"
+====
+error: line 1, column 6: this `endif` has nothing to close: its `if` is missing
+----
+a = "%{ endif }"
+
+====
+error: line 1, column 6: this `endif` has nothing to close: its `if` is missing
+----
+a = "%{ if true ~}  x  %{~ else ~} y %{~ endif ~}  z"
+====
+a="xz"
+----
+a = "%{ if true ~}  x  %{~ else ~} y %{~ endif ~}  z"
+
+====
+a="xz"
+----
+a = "%{ for a, b in {x=1,y=2} }${a}=${b};%{ endfor }"
+====
+a="x=1;y=2;"
+----
+a = "%{ for a, b in {x=1,y=2} }${a}=${b};%{ endfor }"
+
+====
+a="x=1;y=2;"
+----
+a = <<-EOT
+    %{ for x in [1,2] ~}
+      item ${x}
+    %{ endfor ~}
+    end
+    EOT
+====
+a="      item 1\n      item 2\n    end\n"
+----
+a = <<-EOT
+    %{ for x in [1,2] ~}
+      item ${x}
+    %{ endfor ~}
+    end
+    EOT
+
+====
+a="      item 1\n      item 2\n    end\n"
+----
+a = <<-EOT
+    a
+      ${"x\n  y"}
+    EOT
+====
+a="a\n  x\n  y\n"
+----
+a = <<-EOT
+    a
+      ${"x\n  y"}
+    EOT
+
+====
+a="a\n  x\n  y\n"
+----
+a = foo::bar(1)
+====
+a=error
+----
+a = foo::bar(1)
+
+====
+a=error
+----
+a = !!true
+====
+a=true
+----
+a = !!true
+
+====
+a=true
+----
+a = - -1
+====
+a=1
+----
+a = - -1
+
+====
+a=1
+----
+a = -1.5e3
+====
+a=-1500
+----
+a = -1.5e3
+
+====
+a=-1500
+----
+a = 1 ? 2 : 3
+====
+a=error
+----
+a = 1 ? 2 : 3
+
+====
+a=error
+----
+a = true ? 1 : false ? 2 : 3
+====
+a=1
+----
+a = true ? 1 : false ? 2 : 3
+
+====
+a=1
+----
+a = 1 < 2 == true
+====
+a=true
+----
+a = 1 < 2 == true
+
+====
+a=true
+----
+a = 1 + 2 * 3 - 4 / 2 % 3
+====
+a=5
+----
+a = 1 + 2 * 3 - 4 / 2 % 3
+
+====
+a=5
+----
+a = !true == false
+====
+a=true
+----
+a = !true == false
+
+====
+a=true
+----
+a = true || false && false
+====
+a=true
+----
+a = true || false && false
+
+====
+a=true
+----
+a = 1 == 1 && 2 == 2
+====
+a=true
+----
+a = 1 == 1 && 2 == 2
+
+====
+a=true
+----
+a = [1,2,3][*]
+====
+a=[1,2,3]
+----
+a = [1,2,3][*]
+
+====
+a=[1,2,3]
+----
+a = [{b=1},{b=2}].*.b
+====
+a=[1,2]
+----
+a = [{b=1},{b=2}].*.b
+
+====
+a=[1,2]
+----
+a = [{b=[1,2]},{b=[3,4]}][*].b[0]
+====
+a=[1,3]
+----
+a = [{b=[1,2]},{b=[3,4]}][*].b[0]
+
+====
+a=[1,3]
+----
+a = [{b=[1,2]},{b=[3,4]}].*.b[0]
+====
+a=[1,2]
+----
+a = [{b=[1,2]},{b=[3,4]}].*.b[0]
+
+====
+a=[1,2]
+----
+a = [{b=[1,2]},{b=[3,4]}].*.b.0
+====
+a=[1,3]
+----
+a = [{b=[1,2]},{b=[3,4]}].*.b.0
+
+====
+a=[1,3]
+----
+a = [[1,2],[3,4]].0.1
+====
+error: line 1, column 19: two numbers after each other: write them in brackets, `[0][1]`
+----
+a = [[1,2],[3,4]].0.1
+
+====
+error: line 1, column 19: two numbers after each other: write them in brackets, `[0][1]`
+----
+a = [[[1,2],[3,4]]].0.0.1
+====
+error: line 1, column 21: two numbers after each other: write them in brackets, `[0][1]`
+----
+a = [[[1,2],[3,4]]].0.0.1
+
+====
+error: line 1, column 21: two numbers after each other: write them in brackets, `[0][1]`
+----
+a = {b=1}["b"]
+====
+a=1
+----
+a = {b=1}["b"]
+
+====
+a=1
+----
+a = {b=1}.b
+====
+a=1
+----
+a = {b=1}.b
+
+====
+a=1
+----
+a = "abc" .b
+====
+a=error
+----
+a = "abc" .b
+
+====
+a=error
+----
+a = [for x in [1,2]: x if x > 1]
+====
+a=[2]
+----
+a = [for x in [1,2]: x if x > 1]
+
+====
+a=[2]
+----
+a = [for x in [1,2] : x ...]
+====
+error: line 1, column 25: here goes the `]` of the `for`, or `if`, not `.`
+----
+a = [for x in [1,2] : x ...]
+
+====
+error: line 1, column 25: here goes the `]` of the `for`, or `if`, not `.`
+----
+a = {for k, v in {a=1}: k => v}
+====
+a={"a":1}
+----
+a = {for k, v in {a=1}: k => v}
+
+====
+a={"a":1}
+----
+a = {for v in [1]: "k" => v, }
+====
+error: line 1, column 28: here goes the `}` of the `for`, or `if`, not `,`
+----
+a = {for v in [1]: "k" => v, }
+
+====
+error: line 1, column 28: here goes the `}` of the `for`, or `if`, not `,`
+----
+a = [for, 1]
+====
+error: line 1, column 9: here goes a name for each item, as in `for city in cities`, not `,`
+----
+a = [for, 1]
+
+====
+error: line 1, column 9: here goes a name for each item, as in `for city in cities`, not `,`
+----
+a = {for = 1}
+====
+error: line 1, column 10: here goes a name for each item, as in `for city in cities`, not `=`
+----
+a = {for = 1}
+
+====
+error: line 1, column 10: here goes a name for each item, as in `for city in cities`, not `=`
+----
+a = {"for" = 1}
+====
+a={"for":1}
+----
+a = {"for" = 1}
+
+====
+a={"for":1}
+----
+a = {true = 1, null = 2}
+====
+a={"null":2,"true":1}
+----
+a = {true = 1, null = 2}
+
+====
+a={"null":2,"true":1}
+----
+a = {"a${1}" = 1, (1+1) = 2}
+====
+a={"2":2,"a1":1}
+----
+a = {"a${1}" = 1, (1+1) = 2}
+
+====
+a={"2":2,"a1":1}
+----
+a = {a.b = 1}
+====
+a=error
+----
+a = {a.b = 1}
+
+====
+a=error
+----
+a = {a = 1, a = 2}
+====
+a={"a":2}
+----
+a = {a = 1, a = 2}
+
+====
+a={"a":2}
+----
+a = 1
+a = 2
+====
+error: line 2, column 1: `a` is set already: remove one of the two
+----
+a = 1
+a = 2
+
+====
+error: line 2, column 1: `a` is set already: remove one of the two
+----
+a = 1
+a {}
+====
+a=1;a[]{}
+----
+a = 1
+a {}
+
+====
+a=1;a[]{}
+----
+a = 0x10
+====
+error: line 1, column 6: a value ends its line, and here follows `x10`
+----
+a = 0x10
+
+====
+error: line 1, column 6: a value ends its line, and here follows `x10`
+----
+a = 1_000
+====
+error: line 1, column 6: a value ends its line, and here follows `_000`
+----
+a = 1_000
+
+====
+error: line 1, column 6: a value ends its line, and here follows `_000`
+----
+a = 'x'
+====
+error: line 1, column 5: a text goes in double quotes, like "Laval", not in single ones
+----
+a = 'x'
+
+====
+error: line 1, column 5: a text goes in double quotes, like "Laval", not in single ones
+----
+a = `x`
+====
+error: line 1, column 5: a text goes in double quotes, or between `<<END` and `END` when it has many lines
+----
+a = `x`
+
+====
+error: line 1, column 5: a text goes in double quotes, or between `<<END` and `END` when it has many lines
+----
+a = b & c
+====
+error: line 1, column 7: a value ends its line, and here follows `&`: AND is written `&&`
+----
+a = b & c
+
+====
+error: line 1, column 7: a value ends its line, and here follows `&`: AND is written `&&`
+----
+a = b;
+====
+error: line 1, column 6: a value ends its line, and here follows `;`: a line needs no `;`
+----
+a = b;
+
+====
+error: line 1, column 6: a value ends its line, and here follows `;`: a line needs no `;`
+----
+a = 1 // x
+# y
+/* z
+*/ b = 2 /* c */ /* d */
+====
+a=1;b=2
+----
+a = 1 // x
+# y
+/* z
+*/ b = 2 /* c */ /* d */
+
+====
+a=1;b=2
+----
+a = /* x */ 1
+====
+a=1
+----
+a = /* x */ 1
+
+====
+a=1
+----
+a = 1 /* x
+*/
+====
+a=1
+----
+a = 1 /* x
+*/
+
+====
+a=1
+----
+é = 1
+====
+é=1
+----
+é = 1
+
+====
+é=1
+----
+a-b = 1
+====
+a-b=1
+----
+a-b = 1
+
+====
+a-b=1
+----
+_a = 1
+====
+_a=1
+----
+_a = 1
+
+====
+_a=1
+----
+1a = 1
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `1`
+----
+1a = 1
+
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `1`
+----
+a = "\u00e"
+====
+error: line 1, column 6: after `\u` come 4 digits, 0 to 9 and A to F
+----
+a = "\u00e"
+
+====
+error: line 1, column 6: after `\u` come 4 digits, 0 to 9 and A to F
+----
+a = "\U0001F600\t\"\\"
+====
+a="😀\t\"\\"
+----
+a = "\U0001F600\t\"\\"
+
+====
+a="😀\t\"\\"
+----
+a = "\ud83d\ude00"
+====
+error: line 1, column 6: no letter has this number: one above U+FFFF is written with `\U` and 8 digits
+----
+a = "\ud83d\ude00"
+
+====
+error: line 1, column 6: no letter has this number: one above U+FFFF is written with `\U` and 8 digits
+----
+a = "\/"
+====
+error: line 1, column 6: there's no `\/`: a backslash goes before n, t, r, ", \, u or U, and `\\` is a backslash
+----
+a = "\/"
+
+====
+error: line 1, column 6: there's no `\/`: a backslash goes before n, t, r, ", \, u or U, and `\\` is a backslash
+----
+a = 
+====
+error: line 1, column 5: here goes a value, not the end of the text
+----
+a = 
+
+====
+error: line 1, column 5: here goes a value, not the end of the line
+----
+a = )
+====
+error: line 1, column 5: here goes a value, not `)`
+----
+a = )
+
+====
+error: line 1, column 5: here goes a value, not `)`
+----
+a = (1))
+====
+error: line 1, column 8: a value ends its line, and here follows `)`
+----
+a = (1))
+
+====
+error: line 1, column 8: a value ends its line, and here follows `)`
+----
+a = [1, 2
+====
+error: line 1, column 5: this `[` is never closed
+----
+a = [1, 2
+
+====
+error: line 1, column 5: this `[` is never closed
+----
+a "b" {
+====
+error: line 1, column 7: this `{` is never closed: the block `a` needs a `}`
+----
+a "b" {
+
+====
+error: line 1, column 7: this `{` is never closed: the block `a` needs a `}`
+----
+}
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `}`
+----
+}
+
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `}`
+----
+a = max(1,2,)
+====
+a=2
+----
+a = max(1,2,)
+
+====
+a=2
+----
+a = max(1 2)
+====
+error: line 1, column 11: here goes a comma or `)`, not `2`
+----
+a = max(1 2)
+
+====
+error: line 1, column 11: here goes a comma or `)`, not `2`
+----
+a = max(1,2...,)
+====
+error: line 1, column 15: `...` goes after the last value, right before the `)`
+----
+a = max(1,2...,)
+
+====
+error: line 1, column 15: `...` goes after the last value, right before the `)`
+----
+a = max(...)
+====
+error: line 1, column 9: a number has a digit before its point: `0.5`
+----
+a = max(...)
+
+====
+error: line 1, column 9: a number has a digit before its point: `0.5`
+----
+a = "a" "b"
+====
+error: line 1, column 9: a value ends its line, and here follows `"`
+----
+a = "a" "b"
+
+====
+error: line 1, column 9: a value ends its line, and here follows `"`
+----
+a.b = 1
+====
+error: line 1, column 1: after `a` comes `=` and a value, or `{` and a block, not `.`: a name has no dots
+----
+a.b = 1
+
+====
+error: line 1, column 1: after `a` comes `=` and a value, or `{` and a block, not `.`: a name has no dots
+----
+a = "${"
+====
+error: line 1, column 8: this text is never closed: a `"` is missing
+----
+a = "${"
+
+====
+error: line 1, column 9: a text in quotes ends on its line: write `\n` for a line break, or use `<<END` for many lines
+----
+a = "${1"
+====
+error: line 1, column 9: here goes the `}` of the `${`, not `"`
+----
+a = "${1"
+
+====
+error: line 1, column 9: here goes the `}` of the `${`, not `"`
+----
+a = "%{ foo }"
+====
+error: line 1, column 9: after `%{` comes `if`, `else`, `endif`, `for` or `endfor`: a `%` before a `{` is written `%%`
+----
+a = "%{ foo }"
+
+====
+error: line 1, column 9: after `%{` comes `if`, `else`, `endif`, `for` or `endfor`: a `%` before a `{` is written `%%`
+----
+a = "%{ if true }a%{ else }b%{ else }c%{ endif }"
+====
+error: line 1, column 6: this `if` needs its `%{ endif }`
+----
+a = "%{ if true }a%{ else }b%{ else }c%{ endif }"
+
+====
+error: line 1, column 6: this `if` needs its `%{ endif }`
+----
+a = [1,2] [0]
+====
+a=1
+----
+a = [1,2] [0]
+
+====
+a=1
+----
+a = [[1,2] [0]]
+====
+a=[1]
+----
+a = [[1,2] [0]]
+
+====
+a=[1]
+----
+a = {b = [1] 
+[0] = 3}
+====
+a=error
+----
+a = {b = [1] 
+[0] = 3}
+
+====
+a=error
+----
+a = <<EOT
+${1}
+EOT
+====
+a="1\n"
+----
+a = <<EOT
+${1}
+EOT
+
+====
+a="1\n"
+----
+a = <<EOT
+${<<IN
+x
+IN
+}
+EOT
+====
+a="x\n\n"
+----
+a = <<EOT
+${<<IN
+x
+IN
+}
+EOT
+
+====
+a="x\n\n"
+----
+a = "<TAB>x"
+====
+a="<TAB>x"
+----
+a = "<TAB>x"
+
+====
+a="<TAB>x"
+----
+a = 1..2
+====
+error: line 1, column 5: this isn't a number: it has two points
+----
+a = 1..2
+
+====
+error: line 1, column 5: this isn't a number: it has two points
+----
+a = 1.
+====
+error: line 1, column 7: after a `.` comes a name, not the end of the text
+----
+a = 1.
+
+====
+error: line 1, column 7: after a `.` comes a name, not the end of the line
+----
+a = .5
+====
+error: line 1, column 5: a number has a digit before its point: `0.5`
+----
+a = .5
+
+====
+error: line 1, column 5: a number has a digit before its point: `0.5`
+----
+a = 1e
+====
+error: line 1, column 6: a value ends its line, and here follows `e`
+----
+a = 1e
+
+====
+error: line 1, column 6: a value ends its line, and here follows `e`
+----
+a = 012
+====
+a=12
+----
+a = 012
+
+====
+a=12
+----
+a = [1,2].1
+====
+a=2
+----
+a = [1,2].1
+
+====
+a=2
+----
+a = [1,2]. 1
+====
+a=2
+----
+a = [1,2]. 1
+
+====
+a=2
+----
+a = "a" == "a" ? "y" : "n"
+====
+a="y"
+----
+a = "a" == "a" ? "y" : "n"
+
+====
+a="y"
+----
+a = null
+====
+a=null(any)
+----
+a = null
+
+====
+a=null(any)
+----
+b = a.null
+====
+b=error
+----
+b = a.null
+
+====
+b=error
+----
+a = {"a b" = 1}["a b"]
+====
+a=1
+----
+a = {"a b" = 1}["a b"]
+
+====
+a=1
+----
+a = <<-EOT
+  x
+ 
+ y
+EOT
+====
+a=" x\n \ny\n"
+----
+a = <<-EOT
+  x
+ 
+ y
+EOT
+
+====
+a=" x\n \ny\n"
+----
+a = <<-EOT
+	x
+	  y
+EOT
+====
+a="x\n  y\n"
+----
+a = <<-EOT
+	x
+	  y
+EOT
+
+====
+a="x\n  y\n"
+----
+a = "${true}"
+====
+a=true
+----
+a = "${true}"
+
+====
+a=true
+----
+a = "x ${true} ${1.50} ${null}"
+====
+a=error
+----
+a = "x ${true} ${1.50} ${null}"
+
+====
+a=error
+----
+a = "x ${[1]}"
+====
+a=error
+----
+a = "x ${[1]}"
+
+====
+a=error
+----
+<EOF>
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `<`
+----
+<EOF>
+
+====
+error: line 1, column 1: here goes an attribute, like `city = "Montreal"`, or a block, like `cafe "mile_end" {`, not `<`
+----
+# only a comment
+====
+
+----
+# only a comment
+
+====
+
+----
+a = <<-EOT
+    a
+    ${~ 1}
+    b
+    EOT
+
+====
+a="    a\n1\n    b\n"
+----
+a = <<-EOT
+    a
+${1}
+    b
+    EOT
+
+====
+a="    a\n1\n    b\n"
+----
+a = <<-EOT
+    a  
+    ${~ 1}
+    b
+    EOT
+
+====
+a="    a  \n1\n    b\n"
+----
+a = <<-EOT
+    a  
+${~ 1 ~}  
+    b
+    c
+    EOT
+
+====
+a="a1    b\nc\n"
+----
+a = <<-EOT
+    ${~ 1 ~}
+    b
+    c
+    EOT
+
+====
+a="1    b\n    c\n"
+----
+a = <<-EOT
+
+    b
+    ${1}
+    EOT
+
+====
+a="\nb\n1\n"
+----
+a = <<-EOT
+    b
+    
+    EOT
+
+====
+a="b\n    \n"
+----
+a = <<-EOT
+    
+      ${1}
+    EOT
+
+====
+a="    \n1\n"
+----
+a = <<-EOT
+    x
+    ${1 ~}    
+    y
+      z
+    EOT
+
+====
+a="x\n1    y\n  z\n"
+----
+a = <<-EOT
+    x
+    ${1 ~}  t  
+    y
+      z
+    EOT
+
+====
+a="x\n1t  \ny\n  z\n"
+----
+a = "${1 ~}\n  b"
+====
+a="1b"
+----
+a = "${1 ~}\n  b"
+
+====
+a="1b"
+----
+a = "a\n  ${~ 1}"
+====
+a="a1"
+----
+a = "a\n  ${~ 1}"
+
+====
+a="a1"
+----
+a = "a\t ${~ 1}"
+====
+a="a1"
+----
+a = "a\t ${~ 1}"
+
+====
+a="a1"
+----
+a = "${1 ~} b"
+====
+a="1b"
+----
+a = "${1 ~} b"
+
+====
+a="1b"
+----
+a = "${1 ~} \u0020b"
+====
+a="1b"
+----
+a = "${1 ~} \u0020b"
+
+====
+a="1b"
+----
+a = <<-EOT
+    $${x}
+      y
+    EOT
+
+====
+a="${x}\n  y\n"
+----
+a = <<EOT
+  $${x}  ${~ 1}
+EOT
+
+====
+a="  ${x}1\n"
+----
+a = <<EOT
+  $${x}  $${y} ${1 ~}  $${z}  $${w}
+EOT
+
+====
+a="  ${x}  ${y} 1${z}  ${w}\n"
+----
+a = "x  $${ ${~1}"
+====
+a="x  ${1"
+----
+a = "x  $${ ${~1}"
+
+====
+a="x  ${1"
+----
+a = "x  $$${ ${~1}"
+====
+a="x  $${1"
+----
+a = "x  $$${ ${~1}"
+
+====
+a="x  $${1"
+----
+a = <<-EOT
+  $${x}
+    $${y}
+  z
+  EOT
+
+====
+a="${x}\n  ${y}\nz\n"
+----
+a = <<-EOT
+   $x
+    $y
+  $
+  EOT
+
+
+====
+a=" $x\n  $y\n$\n"

@@ -1,0 +1,117 @@
+// Functions of a program and of a file, and what a scope allows.
+
+import answering
+import hcl
+
+fn said(text: String, scope: hcl.Scope) -> String {
+  match hcl.evaluate(text, scope) {
+    ok(v) -> answering.shown(v)
+    err(e) -> e.message
+  }
+}
+
+fn shout() -> hcl.Function {
+  hcl.function("shout", fn(given) => hcl.value_of(given.text(0).upper() + "!")).takes("text", hcl.STRING).gives(hcl.STRING)
+}
+
+fn test_a_function_of_the_program() {
+  let scope = hcl.scope().function(shout()).unknown("later", hcl.STRING)
+  assert_eq(said("shout(\"allo\")", scope), "\"ALLO!\"")
+  assert_eq(said("shout(5)", scope), "\"5!\"")
+  assert_eq(said("shout(later)", scope), "unknown(string)")
+  assert_eq(said("shout()", scope), "line 1, column 1: `shout(text)` needs 1 argument, and got 0")
+  assert_eq(said("shout(\"a\", \"b\")", scope), "line 1, column 1: `shout(text)` takes 1 argument, and got 2")
+  assert_eq(said("shout([])", scope), "line 1, column 7: `shout` can't take this for `text`: a string is required")
+  assert_eq(said("shout(null)", scope), "line 1, column 7: `shout` can't take null for `text`")
+  assert_eq(said("shot(\"a\")", scope), "line 1, column 1: there's no function `shot`: did you mean `shout`?")
+}
+
+fn test_what_a_function_gets() {
+  let all = hcl.function("all", fn(given) {
+    let numbers = "{given.int(0)} {given.float(1)} {given.decimal(1)} {given.bool(2)} {given.items(3).len()}"
+    hcl.value_of("{given.len()} {numbers} {given.text(9)}. {given.int(9)} {given.decimal(9)} {given.float(9)} {given.bool(9)} {given.written(0)} {given.written(9)}.")
+  }).takes("a", hcl.NUMBER).takes("b", hcl.NUMBER).takes("c", hcl.BOOL).takes_null("d", hcl.ANY).optional("e", hcl.STRING).repeated("more", hcl.STRING)
+  let scope = hcl.scope().functions([all])
+  assert_eq(said("all(2 + 3, 1.5, true, [1, 2])", scope), "\"4 5 1.5 1.5 true 2 . 0 0 0.0 false 2 + 3 .\"")
+  assert_eq(said("all(5, 1.5, true, null, null, \"x\", \"y\")", scope), "\"7 5 1.5 1.5 true 0 . 0 0 0.0 false 5 .\"")
+  assert_eq(said("all(1)", scope), "line 1, column 1: `all(a, b, c, d, e?, more...)` needs 4 arguments, and got 1")
+}
+
+// One that gets the expression, not its value, and works it out as often as it likes.
+fn test_a_function_that_gets_an_expression() {
+  let twice = hcl.function("twice", fn(given) {
+    let a = given.evaluate_with(0, {"n": hcl.value_of(1)})
+    let b = given.evaluate_with(0, {"n": hcl.value_of(2)})
+    hcl.value_of([a.int() ?? 0, b.int() ?? 0])
+  }).takes_expression("work")
+  let once = hcl.function("once", fn(given) => given.evaluate(0)).takes_expression("work")
+  let none_there = hcl.function("none_there", fn(given) => given.evaluate(7))
+  let scope = hcl.scope().functions([twice, once, none_there]).set("base", 10)
+  assert_eq(said("twice(base * n)", scope), "[10,20]")
+  assert_eq(said("once(base * 3)", scope), "30")
+  assert_eq(said("twice(nosuch)", scope), "line 1, column 1: `twice`: line 1, column 7: there's no variable `nosuch`: there is `base` and `n`")
+  assert_eq(said("none_there()", scope), "line 1, column 1: `none_there`: this function has no argument 8")
+}
+
+fn test_a_function_of_the_program_goes_first() {
+  let own = hcl.function("upper", fn(_) => hcl.value_of("mine"))
+  assert_eq(said("upper()", hcl.scope().standard().function(own)), "\"mine\"")
+}
+
+fn test_what_a_scope_allows() {
+  let some_of_them = hcl.scope().allow(["upper", "max"])
+  assert_eq(said("upper(\"a\")", some_of_them), "\"A\"")
+  assert_eq(said("lower(\"a\")", some_of_them), "line 1, column 1: there's no function `lower`: there is `max` and `upper`")
+  assert_eq(some_of_them.function_names(), ["max", "upper"])
+  let without = hcl.scope().standard().without(["upper"])
+  assert(not without.function_names().contains("upper"))
+  assert(without.function_names().contains("lower"))
+  assert_eq(hcl.scope().set("b", 1).set("a", 2).variable_names(), ["a", "b"])
+  assert_eq(said("a.b", hcl.scope()), "line 1, column 1: there are no variables here, so `a` means nothing: a text goes in quotes")
+}
+
+// ================================================================ of a file
+
+let WRITTEN = """
+function "with_taxes" \{
+  params = [price]
+  result = price * 1.14975
+}
+
+function "joined" \{
+  params         = [between]
+  variadic_param = words
+  result         = join(between, words)
+}
+
+city = "Montreal"
+"""
+
+fn test_functions_that_a_file_writes() -> ! {
+  let written = hcl.written_functions(hcl.parse(WRITTEN), "function")
+  let scope = hcl.scope().standard().functions(written.functions).unknown("later", hcl.NUMBER)
+  assert_eq(written.functions.len(), 2)
+  assert_eq(written.rest.attributes()?.len(), 1)
+  assert_eq(said("with_taxes(100)", scope), "114.975")
+  assert_eq(said("with_taxes(later)", scope), "unknown(number)")
+  assert_eq(said("joined(\"-\", \"a\", \"b\")", scope), "\"a-b\"")
+  assert_eq(said("with_taxes([])", scope), "line 1, column 1: `with_taxes` failed: line 3, column 12: `*` needs a number here, and this is a list")
+  assert_eq(said("with_taxes()", scope), "line 1, column 1: `with_taxes(price)` needs 1 argument, and got 0")
+}
+
+fn test_functions_of_a_file_with_mistakes() -> ! {
+  let refused = fn(text: String) -> String {
+    let body = hcl.parse(text) catch e {
+      return e.message
+    }
+    match hcl.written_functions(body, "function") {
+      ok(_) -> "no failure"
+      err(e) -> e.message
+    }
+  }
+  assert_eq(refused("function \"f\" \{\n params = [a]\n}\n"), "line 1, column 1: the attribute `result` is required, and it isn't here")
+  assert_eq(refused("function \"f\" \{\n params = a\n result = 1\n}\n"), "line 2, column 11: here goes a list between `[` and `]`")
+  assert_eq(refused("function \"f\" \{\n params = [1, a, a]\n result = 1\n}\n"), "line 2, column 12: here goes the name of an argument, without quotes\nline 2, column 18: the argument `a` comes twice")
+  assert_eq(refused("function \"f\" \{\n params = []\n variadic_param = 1\n result = 1\n}\n"), "line 3, column 19: here goes the name of an argument, without quotes")
+  assert_eq(refused("function \{\n}\n"), "line 1, column 1: a block `function` needs its name: `function \"...\" \{`")
+}

@@ -1,0 +1,864 @@
+/*
+  Fills a program's own types from a body.
+
+  The body becomes JSON text, and `json.decode` fills the type at compile time's own speed.
+  What a file leaves open, the type decides: whether blocks `cafe` are a list, a map by
+  their label or one object, and whether "80" is a number. So when the first text doesn't
+  fit, the places it complains about are changed, and it's asked again.
+*/
+
+import evaluating.scope.{Scope}
+import functions.encoding.{quoted, to_json}
+import json
+import reading.body.{Block, Body}
+import reading.expression.{node_of, source_of}
+import syntax.json_text.{json_value}
+import syntax.source.{Fault, Report, Source, did_you_mean, failure, nearest}
+import syntax.tree.{Node, piece_of}
+import values.convert.{converted}
+import values.value.{Fields, Value}
+
+type Filling {
+  // Names that the type doesn't have are left out in silence, not refused.
+  allow_unknown: Bool = false
+
+  // `max-size` fills the field `max_size`: a field can't have a `-`.
+  dashes: Bool = false
+
+  // Other names for attributes and blocks: \{"type": "kind"}.
+  rename: Map[String, String] = {}
+
+  // The fields that the labels of a block fill, by its kind: \{"cafe": ["city", "name"]}.
+  // Without this, one label is `name`, and two are `type` and `name`.
+  labels: Map[String, List[String]] = {}
+}
+
+// ================================================================ what is in the body
+
+// How the blocks of one kind are written as JSON.
+private enum Shown {
+  AsObject
+  AsList
+  ByLabel
+}
+
+private type Entry {
+  name: String
+
+  // An attribute has a value, and blocks have entries of their own.
+  value: Value = value.NOTHING
+  blocks: List[Block] = []
+  insides: List[List[Entry]] = []
+  shown: Shown = AsObject
+  is_block: Bool = false
+
+  // The value as the file has it, to say where something in it is wrong.
+  node: Node = tree.Key(0, "")
+  source: Source = Source("", "")
+
+  // The piece of its name, and whether the file is JSON.
+  at: Int = 0
+  json: Bool = false
+
+  // A failure about its name.
+  fn refuse(self, message: String) -> Error {
+    self.is_block ? self.blocks[0].refuse(message) : failure(self.source, Fault(self.at, message))
+  }
+}
+
+private type Reader {
+  scope: Scope
+  how: Filling
+  report: Report = Report()
+
+  private fn name(self, name: String) -> String {
+    match self.how.rename[name] {
+      some(other) -> other
+      none -> self.how.dashes ? name.replace("-", "_") : name
+    }
+  }
+
+  var fn read(self, body: Body) -> List[Entry]! {
+    var out: List[Entry] = []
+    let from_json = body.is_json()
+    let blocks = from_json ? [] : body.blocks()
+    for a in body.attributes()? {
+      match a.value.evaluate(self.scope) {
+        ok(v) -> {
+          if not v.is_whole() {
+            self.report.add_error(a.value.refuse("the value of `{a.name}` isn't known yet"))
+          }
+          let e = a.value
+          out.push(Entry(self.name(a.name), v, node: node_of(e), source: source_of(e), at: a.piece(), json: from_json))
+        }
+        err(e) -> self.report.add_error(e)
+      }
+    }
+
+    var places: Map[String, Int] = {}
+    for b in blocks {
+      let name = self.name(b.kind)
+      let inside = self.read(b.body)
+      match places[name] {
+        some(i) -> {
+          out[i].blocks.push(b)
+          out[i].insides.push(inside)
+          if out[i].shown == AsObject {
+            out[i].shown = AsList
+          }
+        }
+        none -> {
+          places[name] = out.len()
+          let shown = b.labels.len() > 0 ? ByLabel : AsObject
+          out.push(Entry(name, blocks: [b], insides: [inside], shown: shown, is_block: true))
+        }
+      }
+    }
+    out
+  }
+}
+
+// ================================================================ as JSON
+
+private type Writer {
+  how: Filling
+  parts: List[String] = []
+
+  var fn entries(self, all: List[Entry], block: Block?) {
+    self.parts.push("\{")
+    var first = true
+    match block {
+      some(b) -> first = self.label_fields(all, b)
+      none -> {}
+    }
+    for e in all {
+      if not e.is_block and e.value.is_null() {
+        continue
+      }
+      self.parts.push(first ? quoted(e.name) : "," + quoted(e.name))
+      self.parts.push(":")
+      first = false
+      if e.is_block {
+        self.blocks(e)
+      } else {
+        self.value(e.value)
+      }
+    }
+    self.parts.push("}")
+  }
+
+  // The labels of a block as fields, under all the names that they go by. False when one
+  // was written.
+  private var fn label_fields(self, all: List[Entry], b: Block) -> Bool {
+    if b.labels.len() == 0 {
+      return true
+    }
+    let names = label_names(self.how, b.kind, b.labels.len())
+    var first = true
+    for i in 0..names.len() {
+      if not has(all, names[i]) {
+        self.parts.push("{first ? "" : ","}{quoted(names[i])}:{quoted(b.labels[i])}")
+        first = false
+      }
+    }
+    if not has(all, "labels") and not names.contains("labels") {
+      var texts: List[String] = []
+      for label in b.labels {
+        texts.push(quoted(label))
+      }
+      self.parts.push("{first ? "" : ","}\"labels\":[{texts.join(",")}]")
+      first = false
+    }
+    first
+  }
+
+  private var fn blocks(self, e: Entry) {
+    match e.shown {
+      AsObject -> self.entries(e.insides[0], e.blocks[0])
+      AsList -> {
+        self.parts.push("[")
+        for i in 0..e.blocks.len() {
+          if i > 0 {
+            self.parts.push(",")
+          }
+          self.entries(e.insides[i], e.blocks[i])
+        }
+        self.parts.push("]")
+      }
+      ByLabel -> self.by_label(e, group(e.blocks, 0))
+    }
+  }
+
+  private var fn by_label(self, e: Entry, level: Level) {
+    self.parts.push("\{")
+    for i in 0..level.names.len() {
+      self.parts.push(i > 0 ? "," + quoted(level.names[i]) : quoted(level.names[i]))
+      self.parts.push(":")
+      if level.last {
+        let block = level.places[i][0]
+        self.entries(e.insides[block], e.blocks[block])
+      } else {
+        self.by_label(e, deeper(e.blocks, level, i))
+      }
+    }
+    self.parts.push("}")
+  }
+
+  var fn value(self, v: Value) {
+    match v {
+      Object(fields) -> {
+        self.parts.push("\{")
+        var first = true
+        for i in 0..fields.len() {
+          if fields.values[i].is_null() {
+            continue
+          }
+          self.parts.push(first ? quoted(fields.names[i]) : "," + quoted(fields.names[i]))
+          self.parts.push(":")
+          self.value(fields.values[i])
+          first = false
+        }
+        self.parts.push("}")
+      }
+      Mapped(_, fields) -> self.value(value.Object(fields))
+      Tuple(items) -> self.items(items)
+      Listed(_, items) -> self.items(items)
+      SetOf(_, items) -> self.items(items)
+      Marked(inside, _) -> self.value(inside)
+      _ -> self.parts.push(to_json(v))
+    }
+  }
+
+  private var fn items(self, items: List[Value]) {
+    self.parts.push("[")
+    for i in 0..items.len() {
+      if i > 0 {
+        self.parts.push(",")
+      }
+      self.value(items[i])
+    }
+    self.parts.push("]")
+  }
+}
+
+private fn has(all: List[Entry], name: String) -> Bool {
+  for e in all {
+    if e.name == name {
+      return true
+    }
+  }
+  false
+}
+
+// The fields that labels fill.
+private fn label_names(how: Filling, kind: String, count: Int) -> List[String] {
+  match how.labels[kind] {
+    some(names) -> return names.slice(0, count < names.len() ? count : names.len())
+    none -> {}
+  }
+  count == 1 ? ["name"] : count == 2 ? ["type", "name"] : []
+}
+
+// Blocks by one of their labels: the names, and which blocks have each.
+private type Level {
+  at: Int
+  names: List[String]
+  places: List[List[Int]]
+
+  // Whether no labels come after this one.
+  last: Bool
+}
+
+private fn group(blocks: List[Block], at: Int) -> Level {
+  var all: List[Int] = []
+  for i in 0..blocks.len() {
+    all.push(i)
+  }
+  grouped(blocks, all, at)
+}
+
+private fn deeper(blocks: List[Block], level: Level, i: Int) -> Level {
+  grouped(blocks, level.places[i], level.at + 1)
+}
+
+private fn grouped(blocks: List[Block], which: List[Int], at: Int) -> Level {
+  var out = Level(at, [], [], blocks[which[0]].labels.len() <= at + 1)
+  var known: Map[String, Int] = {}
+  for i in which {
+    let name = blocks[i].label(at)
+    match known[name] {
+      some(k) -> out.places[k].push(i)
+      none -> {
+        known[name] = out.names.len()
+        out.names.push(name)
+        out.places.push([i])
+      }
+    }
+  }
+  out
+}
+
+// ================================================================ what didn't fit
+
+/*
+  Goes through the entries once, and changes what `json.decode` complained about, when it
+  can be written in another way. The rest becomes a report.
+*/
+private type Fixer {
+  how: Filling
+  body: Body
+
+  // The reason for each path, and every path on the way to one of them.
+  wrong: Map[String, String]
+  ways: Map[String, Bool]
+
+  // The names that are missing at a path.
+  missing: Map[String, List[String]]
+  changed: Bool = false
+  report: Report = Report()
+
+  // Where in the paths the name of the attribute starts that is looked at.
+  start: Int = 0
+
+  var fn entries(self, all: List[Entry], path: String, block: Block?) -> List[Entry] {
+    var out = all
+    self.look_missing(all, path, block)
+    for i in 0..all.len() {
+      let here = joined(path, all[i].name)
+      if self.ways.has(here) {
+        let made = all[i].is_block ? self.blocks(all[i], here) : self.attribute(all[i], here)
+        out[i] = made
+      }
+    }
+    out
+  }
+
+  private var fn attribute(self, e: Entry, path: String) -> Entry {
+    var out = e
+    self.start = path.len() - e.name.len()
+    let made = self.value(e, e.value, e.node, path)
+    out.value = made
+    out
+  }
+
+  // A path from its attribute on, for a message.
+  private fn shown(self, path: String) -> String {
+    written(path.slice(self.start, path.len()))
+  }
+
+  private var fn blocks(self, e: Entry, path: String) -> Entry {
+    var out = e
+    match self.wrong[path] {
+      some(why) -> {
+        if why == A_LIST and e.shown != AsList {
+          out.shown = AsList
+          self.changed = true
+        } else if e.shown == AsList and why != A_LIST and e.blocks.len() > 1 {
+          self.report.add_error(e.blocks[1].refuse("a block `{e.blocks[1].kind}` can come only once"))
+        } else {
+          self.report.add_error(e.blocks[0].refuse("`{e.blocks[0].kind}` {wanted(why)}, and this is a block"))
+        }
+        return out
+      }
+      none -> {}
+    }
+
+    match e.shown {
+      AsObject -> {
+        let made = self.entries(e.insides[0], path, e.blocks[0])
+        out.insides[0] = made
+      }
+      AsList -> {
+        for i in 0..e.blocks.len() {
+          let here = "{path}.{i}"
+          if self.ways.has(here) {
+            let made = self.entries(e.insides[i], here, e.blocks[i])
+            out.insides[i] = made
+          }
+        }
+      }
+      ByLabel -> {
+        // A type that isn't a Map misses its own fields here.
+        if self.missing.has(path) {
+          if e.blocks.len() == 1 {
+            out.shown = AsObject
+            self.changed = true
+          } else {
+            self.report.add_error(e.blocks[1].refuse("a block `{e.blocks[1].kind}` can come only once"))
+          }
+          return out
+        }
+        for i in 0..e.blocks.len() {
+          var here = path
+          for label in e.blocks[i].labels {
+            here = "{here}.{label}"
+          }
+          if self.ways.has(here) {
+            let made = self.entries(e.insides[i], here, e.blocks[i])
+            out.insides[i] = made
+          }
+        }
+      }
+    }
+    out
+  }
+
+  // The names that this place lacks.
+  private var fn look_missing(self, all: List[Entry], path: String, block: Block?) {
+    var names: List[String] = []
+    var named: Map[String, Entry] = {}
+    for e in all {
+      let name = self.in_file(e.name)
+      names.push(name)
+      named[name] = e
+    }
+    for name in self.missing[path] ?? [] {
+      let wanted = self.in_file(name)
+      let near = nearest(wanted, names)
+      match named[near] {
+        some(e) -> self.report.add_error(e.refuse("there's no `{near}` here: did you mean `{wanted}`, which is required?"))
+        none -> {
+          let message = "`{wanted}` is required, and it isn't here"
+          self.report.add_error(match block {
+            some(b) -> b.refuse(message)
+            none -> self.body.refuse(message)
+          })
+        }
+      }
+    }
+  }
+
+  // The name in the file that fills a field.
+  private fn in_file(self, field: String) -> String {
+    for name in self.how.rename.keys() {
+      if (self.how.rename[name] ?? "") == field {
+        return name
+      }
+    }
+    self.how.dashes ? field.replace("_", "-") : field
+  }
+
+  // A value with what is wrong in it changed.
+  private var fn value(self, e: Entry, v: Value, node: Node, path: String) -> Value {
+    match self.wrong[path] {
+      some(why) -> {
+        match other_form(v, why, e.json, label_names(self.how, e.name, 1)) {
+          some(made) -> {
+            self.changed = true
+            return made
+          }
+          none -> {}
+        }
+        self.report.add(e.source, Fault(piece_of(node), "`{self.shown(path)}` {wanted(why)}, and this is {found(v)}"))
+        return v
+      }
+      none -> {}
+    }
+
+    match v {
+      Object(fields) -> {
+        let made = self.fields(e, fields, node, path)
+        value.Object(made)
+      }
+      Mapped(_, fields) -> {
+        let made = self.fields(e, fields, node, path)
+        value.Object(made)
+      }
+      Marked(inside, _) -> self.value(e, inside, node, path)
+      Tuple(_), Listed(_, _), SetOf(_, _) -> {
+        var items = v.items()
+        for i in 0..items.len() {
+          let here = "{path}.{i}"
+          if self.ways.has(here) {
+            let made = self.value(e, items[i], item_node(node, i), here)
+            items[i] = made
+          }
+        }
+        value.Tuple(items)
+      }
+      _ -> v
+    }
+  }
+
+  private var fn fields(self, e: Entry, fields: Fields, node: Node, path: String) -> Fields {
+    var out = fields
+    for name in self.missing[path] ?? [] {
+      let near = nearest(name, fields.names)
+      let help = near == "" ? "" : ": here is `{near}`, is it misspelled?"
+      self.report.add(e.source, Fault(piece_of(node), "`{self.shown(path)}` needs `{name}`{help}"))
+    }
+    let nodes = field_nodes(node)
+    for i in 0..fields.len() {
+      let here = joined(path, fields.names[i])
+      if self.ways.has(here) {
+        let made = self.value(e, fields.values[i], nodes[fields.names[i]] ?? node, here)
+        out.values[i] = made
+      }
+    }
+    out
+  }
+}
+
+private fn joined(path: String, name: String) -> String {
+  path == "" ? name : "{path}.{name}"
+}
+
+// What `json.decode` says of a value that isn't of the right kind.
+let A_LIST = "must be a list"
+let MISSING = "required"
+
+// In the words of a file.
+private fn wanted(why: String) -> String {
+  match why {
+    "must be text" -> "must be a string"
+    "must have fields of its own" -> "must be an object or a block"
+    "required" -> "is required"
+    _ -> why
+  }
+}
+
+private fn found(v: Value) -> String {
+  match v {
+    Text(s) -> s.len() > 40 or s.contains("\n") ? "a string" : "the string {to_json(v)}"
+    Whole(_), Number(_), Bool(_) -> to_json(v)
+    Null(_) -> "null"
+    _ -> v.kind().described()
+  }
+}
+
+/*
+  The value as another kind, as HCL changes it by itself, or `none` when it can't be one.
+  In a JSON file, `\{"plateau": \{...}}` can be a list of blocks with a label too.
+*/
+private fn other_form(v: Value, why: String, from_json: Bool, labels: List[String]) -> Value? {
+  let to = match why {
+    "must be text" -> value.TextType
+    "must be true or false" -> value.BoolType
+    "must be a number", "must be a whole number" -> value.NumberType
+    "must be a list" -> return from_json ? labelled(v, labels[0]) : none
+    "must have fields of its own" -> {
+      let items = v.items()
+      return from_json and v.keys().len() == 0 and items.len() == 1 ? items[0] : none
+    }
+    _ -> return none
+  }
+  let made = converted(v, to) catch _ {
+    return none
+  }
+  if made.is_null() {
+    return none
+  }
+  value.same_type(made.kind(), v.kind()) ? none : made
+}
+
+private fn labelled(v: Value, label: String) -> Value? {
+  let fields = match v {
+    Object(fields) -> fields
+    _ -> return none
+  }
+  var out: List[Value] = []
+  for i in 0..fields.len() {
+    let inside = match fields.values[i] {
+      Object(inside) -> inside
+      _ -> return value.Tuple([v])
+    }
+    var one = inside
+    if not one.has(label) {
+      one.put(label, value.Text(fields.names[i]))
+    }
+    out.push(value.Object(one))
+  }
+  value.Tuple(out)
+}
+
+// The node of a part, or the whole when the file doesn't write it out.
+private fn item_node(node: Node, i: Int) -> Node {
+  match node {
+    Items(_, items) -> i < items.len() ? items[i] : node
+    Parens(_, of) -> item_node(of, i)
+    _ -> node
+  }
+}
+
+// The nodes of an object by their name; those that aren't here are only in the whole.
+private fn field_nodes(node: Node) -> Map[String, Node] {
+  var out: Map[String, Node] = {}
+  match node {
+    Pairs(_, keys, items) -> {
+      for i in 0..keys.len() {
+        match keys[i] {
+          Key(_, key) -> out[key] = items[i]
+          Json(_, key) -> out[key] = items[i]
+          Literal(_, v) -> out[v.text() ?? ""] = items[i]
+          _ -> {}
+        }
+      }
+    }
+    Parens(_, of) -> out = field_nodes(of)
+    _ -> {}
+  }
+  out
+}
+
+// "address.lines.0" as a file would say it: `address.lines[0]`.
+private fn written(path: String) -> String {
+  var out = ""
+  for step in path.split(".") {
+    out += is_number(step) ? "[{step}]" : out == "" ? step : ".{step}"
+  }
+  out
+}
+
+private fn is_number(s: String) -> Bool {
+  match s.to_int() {
+    some(_) -> true
+    none -> false
+  }
+}
+
+private fn fixer(e: Error, how: Filling, body: Body) -> Fixer {
+  var ways: Map[String, Bool] = {"": true}
+  var wrong: Map[String, String] = {}
+  var missing: Map[String, List[String]] = {}
+  for path in e.fields.keys() {
+    let why = e.fields[path] ?? ""
+    var end = path.len()
+    for i in 0..path.len() {
+      if path.byte(i) == 46 {
+        ways[path.slice(0, i)] = true
+        end = i
+      }
+    }
+    if why == MISSING {
+      let whole = end == path.len()
+      let at = whole ? "" : path.slice(0, end)
+      var names = missing[at] ?? []
+      names.push(whole ? path : path.slice(end + 1, path.len()))
+      names.sort()
+      missing[at] = names
+    } else {
+      ways[path] = true
+      wrong[path] = why
+    }
+  }
+  Fixer(how, body, wrong, ways, missing)
+}
+
+// ================================================================ names the type doesn't have
+
+private type Names {
+  how: Filling
+  report: Report = Report()
+
+  // Whether a block stands under its label, and the type has no Map there.
+  changed: Bool = false
+
+  // Compares what is in the file with what the type kept of it.
+  var fn entries(self, all: List[Entry], got: Value) -> List[Entry] {
+    var out = all
+    let names = got.keys()
+    if names.len() == 0 and got.is_null() {
+      return out
+    }
+    for i in 0..all.len() {
+      let e = all[i]
+      match got.get(e.name) {
+        some(kept) -> {
+          if e.is_block {
+            let made = self.blocks(e, kept)
+            out[i] = made
+          } else {
+            self.value(e, e.value, e.node, kept)
+          }
+        }
+        none -> {
+          if e.is_block {
+            self.report.add_error(e.blocks[0].refuse("there's no block `{e.blocks[0].kind}` here{self.like(e.name, names)}"))
+          } else if not e.value.is_null() {
+            self.report.add(e.source, Fault(e.at, "there's no attribute `{e.name}` here{self.like(e.name, names)}"))
+          }
+        }
+      }
+    }
+    out
+  }
+
+  // A Map has one place for each label.
+  private var fn look_twice(self, blocks: List[Block]) {
+    var seen: Map[String, Bool] = {}
+    for b in blocks {
+      let name = b.labels.join("\u{0}")
+      if seen.has(name) {
+        self.report.add_error(b.refuse("a block `{b.kind} {named_labels(b)}` is here already: each needs labels of its own"))
+      }
+      seen[name] = true
+    }
+  }
+
+  private fn like(self, name: String, names: List[String]) -> String {
+    did_you_mean(name, names, names.len() == 0 or names.len() > 10 ? "" : ": there is {names.join(", ")}")
+  }
+
+  private var fn blocks(self, e: Entry, kept: Value) -> Entry {
+    var out = e
+    match e.shown {
+      AsObject -> {
+        let made = self.entries(e.insides[0], kept)
+        out.insides[0] = made
+      }
+      AsList -> {
+        let items = kept.items()
+        for i in 0..e.blocks.len() {
+          if i < items.len() {
+            let made = self.entries(e.insides[i], items[i])
+            out.insides[i] = made
+          }
+        }
+      }
+      ByLabel -> {
+        self.look_twice(e.blocks)
+        for i in 0..e.blocks.len() {
+          var here: Value? = kept
+          for label in e.blocks[i].labels {
+            here = match here {
+              some(v) -> v.get(label)
+              none -> none
+            }
+          }
+          match here {
+            some(v) -> {
+              let made = self.entries(e.insides[i], v)
+              out.insides[i] = made
+            }
+            none -> {
+              if e.blocks.len() > 1 {
+                self.report.add_error(e.blocks[1].refuse("a block `{e.blocks[1].kind}` can come only once"))
+              } else {
+                out.shown = AsObject
+                self.changed = true
+              }
+              return out
+            }
+          }
+        }
+      }
+    }
+    out
+  }
+
+  private var fn value(self, e: Entry, v: Value, node: Node, kept: Value) {
+    match v {
+      Object(fields) -> {
+        if kept.keys().len() == 0 and not is_object(kept) {
+          return
+        }
+        let nodes = field_nodes(node)
+        for i in 0..fields.len() {
+          let below = nodes[fields.names[i]] ?? node
+          match kept.get(fields.names[i]) {
+            some(inside) -> self.value(e, fields.values[i], below, inside)
+            none -> {
+              if not fields.values[i].is_null() {
+                self.report.add(e.source, Fault(piece_of(below), "there's no `{fields.names[i]}` in `{e.name}`{self.like(fields.names[i], kept.keys())}"))
+              }
+            }
+          }
+        }
+      }
+      Mapped(_, fields) -> self.value(e, value.Object(fields), node, kept)
+      Marked(inside, _) -> self.value(e, inside, node, kept)
+      Tuple(_), Listed(_, _), SetOf(_, _) -> {
+        let items = v.items()
+        let others = kept.items()
+        if not is_object(kept) {
+          for i in 0..items.len() {
+            if i < others.len() {
+              self.value(e, items[i], item_node(node, i), others[i])
+            }
+          }
+        }
+      }
+      _ -> {}
+    }
+  }
+}
+
+private fn is_object(v: Value) -> Bool {
+  match v {
+    Object(_) -> true
+    _ -> false
+  }
+}
+
+// ================================================================ filling
+
+// How often the text can change before it's given up: each turn mends one level.
+let MOST_TURNS = 100
+
+fn fill[T](body: Body, scope: Scope, how: Filling) -> T! {
+  var reader = Reader(scope, how)
+  var all = reader.read(body)
+  if not reader.report.is_empty() {
+    return reader.report.failure()
+  }
+
+  for _ in 0..MOST_TURNS {
+    var writer = Writer(how)
+    writer.entries(all, none)
+    let got: T! = json.decode(writer.parts.join(""))
+    match got {
+      ok(v) -> {
+        if how.allow_unknown and not has_labels(all) {
+          return v
+        }
+        let kept = json_value(json.encode_with_secrets(v), 1000) catch value.NOTHING
+        var names = Names(how)
+        all = names.entries(all, kept)
+        if not names.changed {
+          if names.report.is_empty() or how.allow_unknown {
+            return v
+          }
+          return names.report.failure()
+        }
+      }
+      err(e) -> {
+        var fixing = fixer(e, how, body)
+        all = fixing.entries(all, "", none)
+        if not fixing.report.is_empty() {
+          return fixing.report.failure()
+        }
+        if not fixing.changed {
+          return e
+        }
+      }
+    }
+  }
+  return Invalid("this body doesn't fit the type")
+}
+
+private fn has_labels(all: List[Entry]) -> Bool {
+  for e in all {
+    if e.is_block and (e.shown == ByLabel or any_labels(e.insides)) {
+      return true
+    }
+  }
+  false
+}
+
+private fn any_labels(insides: List[List[Entry]]) -> Bool {
+  for inside in insides {
+    if has_labels(inside) {
+      return true
+    }
+  }
+  false
+}
+
+// `"rest" "plateau"`
+private fn named_labels(b: Block) -> String {
+  var out: List[String] = []
+  for label in b.labels {
+    out.push(quoted(label))
+  }
+  out.join(" ")
+}

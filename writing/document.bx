@@ -1,0 +1,1076 @@
+/*
+  A file that changes: each change writes a few letters into the text and leaves the rest
+  as it is, with its comments, spaces and line breaks.
+
+  When the file has the layout of `terraform fmt`, it has it after a change too. Otherwise
+  only the new letters follow the lines around them.
+*/
+
+import reading.body.{Block, Body}
+import reading.expression.{Expression, Span, expression_of, span_of}
+import syntax.letters.{is_name}
+import syntax.parser.{Limits, Parser, fault_of}
+import syntax.source.{Report, Source, failure, from_of, span, to_of}
+import syntax.tree.{Node, parts_of, piece_of}
+import values.value.{Value}
+import writing.layout.{Layout, laid_out, laid_out_piece}
+import writing.paths.{Holder, PathStep, Spot, find, is_plain, key_of, steps_of}
+import writing.write.{Room, Writing, key_text, node_from, node_of_json, quoted_text, written}
+
+// Reads a native text, for this and for the door.
+fn read(from: Source, limits: Limits) -> tree.Body! {
+  var parser = Parser(from.text, limits)
+  if from.text.starts_with("\u{FEFF}") {
+    parser.at = 3
+  }
+  let body = parser.body(false)
+  if parser.faults.len() == 0 {
+    return body
+  }
+  var report = Report()
+  for fault in parser.faults {
+    report.add(from, fault)
+  }
+  report.failure()
+}
+
+fn opened(from: Source, limits: Limits) -> Document! {
+  Document(from, read(from, limits)?, limits)
+}
+
+// A part of a file: an attribute, a block, a key of an object or an item of a list. One
+// that isn't there answers `none` and "".
+type Part {
+  private source: Source
+  private spot: Spot
+  private there: Bool
+
+  fn exists(self) -> Bool {
+    self.there
+  }
+
+  fn is_block(self) -> Bool {
+    match self.spot.block {
+      some(_) -> self.there
+      none -> false
+    }
+  }
+
+  // The block, with its labels and its body.
+  fn block(self) -> Block? {
+    match self.spot.block {
+      some(b) -> self.there ? body.block_of(self.source, b) : none
+      none -> none
+    }
+  }
+
+  // What is set, to work it out with variables or to look at its parts.
+  fn expression(self) -> Expression? {
+    match self.spot.value {
+      some(node) -> self.there ? expression_of(self.source, node, {}) : none
+      none -> none
+    }
+  }
+
+  // Its value, or `none` when it isn't there or needs variables.
+  fn value(self) -> Value? {
+    match self.expression() {
+      some(e) -> {
+        let v = e.value() catch _ {
+          return none
+        }
+        v
+      }
+      none -> none
+    }
+  }
+
+  fn text(self) -> String? {
+    match self.value() {
+      some(v) -> v.text()
+      none -> none
+    }
+  }
+
+  fn int(self) -> Int? {
+    match self.value() {
+      some(v) -> v.int()
+      none -> none
+    }
+  }
+
+  fn float(self) -> Float? {
+    match self.value() {
+      some(v) -> v.float()
+      none -> none
+    }
+  }
+
+  fn bool(self) -> Bool? {
+    match self.value() {
+      some(v) -> v.bool()
+      none -> none
+    }
+  }
+
+  // How it's written: the value of an attribute, or the whole block.
+  fn hcl(self) -> String {
+    if not self.there {
+      return ""
+    }
+    match self.spot.value {
+      some(node) -> cut(self.source.text, piece_of(node))
+      none -> cut(self.source.text, self.spot.piece)
+    }
+  }
+
+  fn span(self) -> Span? {
+    self.there ? span_of(self.source, self.spot.piece) : none
+  }
+
+  // The comment at the end of its line, without the `#`.
+  fn comment(self) -> String {
+    let piece = self.there ? comment_after(self.source.text, comment_place(self.spot)) : 0
+    plain_comment(cut(self.source.text, piece))
+  }
+
+  // The comment on the lines right above it.
+  fn comment_above(self) -> String {
+    if not self.there {
+      return ""
+    }
+    let s = self.source.text
+    let start = line_start(s, from_of(self.spot.piece))
+    var lines: List[String] = []
+    for line in s.slice(comments_start(s, start), start).split("\n") {
+      let words = plain_comment(line.trim())
+      if line.trim() != "" {
+        lines.push(words)
+      }
+    }
+    lines.join("\n")
+  }
+}
+
+type Document {
+  private source: Source
+  private tree: tree.Body
+  private limits: Limits
+  private how: Writing = Writing()
+
+  // Whether the file has the usual layout. `none`: nobody looked yet.
+  private tidy: Bool? = none
+
+  // The whole file.
+  fn text(self) -> String {
+    self.source.text
+  }
+
+  // The file as `parse` reads it.
+  fn body(self) -> Body {
+    body.native_body(self.source, self.tree)
+  }
+
+  // How what is new will be written: `how.width`, `how.long_texts`, `how.blocks`.
+  fn with_writing(self, how: Writing) -> Document {
+    var out = self
+    out.how = how
+    out
+  }
+
+  // ============================================================== looking
+
+  // What a path leads to: `cafe.plateau.seats`, `cafe[0]`, `prices["café au lait"]`.
+  fn at(self, path: String) -> Part {
+    let steps = steps_of(path) catch _ {
+      return Part(self.source, Spot(paths.InFile), false)
+    }
+    let spot = find(self.tree, steps)
+    Part(self.source, spot, steps.len() > 0 and is_there(spot, steps))
+  }
+
+  fn has(self, path: String) -> Bool {
+    self.at(path).exists()
+  }
+
+  // The spot of a path that must lead somewhere.
+  private fn spot(self, path: String) -> Spot! {
+    let steps = steps_of(path)
+    let spot = find(self.tree, steps)
+    if steps.len() == 0 or not is_there(spot, steps) {
+      return NotFound("there's no `{path}` in this file{self.other(spot, steps)}")
+    }
+    spot
+  }
+
+  // What is there instead.
+  private fn other(self, spot: Spot, steps: List[PathStep]) -> String {
+    if spot.closed or steps.len() == 0 {
+      return ""
+    }
+    let names = names_in(spot)
+    names.len() == 0 or names.len() > 10 ? "" : ": there is {names.join(", ")}"
+  }
+
+  // ============================================================== changing the text
+
+  // The document with other letters at some places. The edits don't overlap.
+  private fn changed(self, edits: List[Edit]) -> Document! {
+    var sorted = edits
+    sorted.sort_with(fn(a, b) => a.from < b.from)
+    let s = self.source.text
+    var parts: List[String] = []
+    var from = 0
+    for edit in sorted {
+      parts.push(s.slice(from, edit.from))
+      parts.push(edit.text)
+      from = edit.to
+    }
+    parts.push(s.slice(from, s.len()))
+
+    var out = self
+    let was_tidy = self.is_tidy()
+    out.tidy = was_tidy
+    out.source = Source(self.source.name, parts.join(""))
+    out.tree = read(out.source, self.limits) catch e {
+      return Invalid("this change would break the file: {e.message}")
+    }
+    if was_tidy {
+      let nice = laid_out(out.source.text, out.tree, Layout(self.how.indent, false))
+      if nice != out.source.text {
+        out.source = Source(self.source.name, nice)
+        out.tree = read(out.source, self.limits)?
+      }
+    }
+    out
+  }
+
+  private fn is_tidy(self) -> Bool {
+    self.tidy ?? (laid_out(self.source.text, self.tree, Layout(self.how.indent, false)) == self.source.text)
+  }
+
+  // ============================================================== setting
+
+  /*
+    Gives something a value: a text, a number, a list, a Map or one of your types.
+
+    What isn't there yet is added, when the last name of the path is the only one missing.
+    A block with labels is added too, when the file has others of its kind.
+  */
+  fn set(self, path: String, given: Json) -> Document! {
+    self.put(path, node_of_json(given)?)
+  }
+
+  // The same with a value of this package.
+  fn set_value(self, path: String, given: Value) -> Document! {
+    if not given.is_whole() {
+      return Invalid("an unknown value can't be written")
+    }
+    self.put(path, node_from(given))
+  }
+
+  // The same with HCL as you write it: `doc.set_hcl("seats", "var.seats * 2")`.
+  fn set_hcl(self, path: String, hcl: String) -> Document! {
+    self.put(path, tree.Unclear(0, tree.Key(0, self.checked(hcl)?)))
+  }
+
+  // An expression without what is around it.
+  private fn checked(self, hcl: String) -> String! {
+    var parser = Parser(hcl, self.limits)
+    let node = parser.only() catch e {
+      return failure(Source("", hcl), fault_of(e))
+    }
+
+    // A line break between brackets is fine there only, and a comment would hide the rest.
+    let words = cut(hcl, piece_of(node))
+    var alone = Parser("a = {words}\n", self.limits)
+    let _ = alone.body(false)
+    alone.faults.len() > 0 ? "({words})" : words
+  }
+
+  // The text of a new value, behind something in a line with `base` spaces before it.
+  private fn new_text(self, node: Node, base: Int, room: Room) -> String {
+    match node {
+      Unclear(_, of) -> key_of(of) ?? ""
+      _ -> written(node, self.how, base, room)
+    }
+  }
+
+  private fn put(self, path: String, node: Node) -> Document! {
+    let steps = steps_of(path)
+    if steps.len() == 0 {
+      return Invalid("a path is required: which value is it?")
+    }
+    let spot = find(self.tree, steps)
+    if is_there(spot, steps) {
+      return self.replaced(path, spot, node)
+    }
+    if spot.closed {
+      return Invalid("`{shown(steps, spot.found)}` has no parts, so `{path}` can't be set")
+    }
+    let left = steps.len() - spot.found
+    if left == 1 and not steps[spot.found].is_index {
+      return self.added(spot, steps[spot.found].name, node)
+    }
+
+    // A new block with the labels of the path.
+    match spot.holder {
+      InFile, InBlock(_) -> {
+        let kind = steps[spot.found].name
+        for b in spot.body.blocks {
+          if b.kind == kind and not steps[spot.found].is_index and left == b.labels.len() + 2 {
+            var labels: List[String] = []
+            for i in 0..b.labels.len() {
+              labels.push(steps[spot.found + 1 + i].name)
+            }
+            return self.with_block(spot, kind, labels, "")?.put(path, node)
+          }
+        }
+      }
+      _ -> {}
+    }
+
+    // Blocks of this kind are there, and not the one with this label or number.
+    var count = spot.found + 1
+    for b in spot.body.blocks {
+      if b.kind == steps[spot.found].name and count == spot.found + 1 and left > 1 {
+        count += 1
+      }
+    }
+    return NotFound("there's no `{shown(steps, count)}` in this file{self.other(spot, steps)}")
+  }
+
+  private fn replaced(self, path: String, spot: Spot, node: Node) -> Document! {
+    let old = match spot.value {
+      some(old) -> old
+      none -> return Invalid("`{path}` is a block: set what is in it, or use `add_block`")
+    }
+    let s = self.source.text
+    let piece = piece_of(old)
+    let to = to_of(piece)
+    let comma = comma_after(s, to)
+    let after = comma < 0 ? to : comma + 1
+    let room = ends_line(s, to) ? write.Alone : ends_line(s, after) or comment_after(s, after) != 0 ? write.Before : write.Between
+    let made = self.new_text(node, spaces_at(s, from_of(piece)), room)
+    self.changed([Edit(from_of(piece), to_of(piece), self.with_line(made, to_of(piece)))])
+  }
+
+  // A long text at the end of a file needs a line break after it.
+  private fn with_line(self, made: String, to: Int) -> String {
+    made.starts_with("<<") and to == self.source.text.len() ? made + "\n" : made
+  }
+
+  // Puts something that isn't there yet into what should have it.
+  private fn added(self, spot: Spot, name: String, node: Node) -> Document! {
+    match spot.holder {
+      InFile -> self.new_attribute(spot, name, node)
+      InBlock(_) -> self.new_attribute(spot, name, node)
+      InObject(object) -> self.new_pair(object, name, node)
+      InList(_) -> Invalid("a list has no names: use a number, as in `[0]`, or `push`")
+    }
+  }
+
+  private fn new_attribute(self, spot: Spot, name: String, node: Node) -> Document! {
+    if not is_name(name) {
+      return Invalid("`{name}` can't be the name of an attribute: a name has letters, digits, `_` and `-`")
+    }
+    let s = self.source.text
+    let body = spot.body
+    let count = body.attributes.len()
+    match spot.holder {
+      InBlock(b) -> {
+        if not s.slice(b.open, b.close).contains("\n") {
+          return self.on_lines(b, fn(base) => "{name} = {self.new_text(node, base, write.Alone)}")
+        }
+      }
+      _ -> {}
+    }
+
+    if count > 0 {
+      let last = body.attributes[count - 1]
+      let before = spaces_at(s, from_of(last.at))
+      let line = "{name}{padding(s, last, name)}= {self.new_text(node, before, write.Alone)}"
+      return self.changed([self.line_after(to_of(piece_of(last.value)), indentation(s, from_of(last.at)) + line)])
+    }
+
+    // The first one goes above the blocks.
+    let before = match spot.holder {
+      InBlock(b) -> spaces_at(s, from_of(b.at)) + self.how.indent
+      _ -> 0
+    }
+    let line = "{" ".repeat(before)}{name} = {self.new_text(node, before, write.Alone)}"
+    if body.blocks.len() > 0 {
+      let start = line_start(s, from_of(body.blocks[0].at))
+      let from = comments_start(s, start)
+      return self.changed([Edit(from, from, "{line}\n\n")])
+    }
+    match spot.holder {
+      InBlock(b) -> self.changed([self.line_after(b.open + 1, line)])
+      _ -> self.changed([self.line_after(s.len(), line)])
+    }
+  }
+
+  // A new line below the one that has this place.
+  private fn line_after(self, at: Int, line: String) -> Edit {
+    let s = self.source.text
+    let end = next_line(s, at)
+    let is_last = end == s.len() and not (s == "" or s.ends_with("\n"))
+    Edit(end, end, is_last ? "\n{line}\n" : "{line}\n")
+  }
+
+  // Opens a block that stands on one line, and puts a line in it.
+  private fn on_lines(self, b: tree.Block, line: fn(Int) -> String) -> Document! {
+    let s = self.source.text
+    let base = spaces_at(s, from_of(b.at))
+    let more = " ".repeat(base + self.how.indent)
+    let inside = s.slice(b.open + 1, b.close).trim()
+    let first = inside == "" ? "" : "{more}{inside}\n"
+    self.changed([Edit(b.open + 1, b.close, "\n{first}{more}{line(base + self.how.indent)}\n{" ".repeat(base)}")])
+  }
+
+  // ============================================================== objects and lists
+
+  private fn new_pair(self, object: Node, name: String, node: Node) -> Document! {
+    let key = key_text(name, false)
+    match object {
+      Pairs(at, _, items) -> self.new_part(at, items, items.len(), fn(base, room) => "{key} = {self.new_text(node, base, room)}")
+      _ -> Invalid("this has no names")
+    }
+  }
+
+  // Adds an item to the end of a list. One that isn't there is made.
+  fn push(self, path: String, given: Json) -> Document! {
+    self.push_node(path, node_of_json(given)?)
+  }
+
+  // The same with HCL as you write it: `doc.push_hcl("depends_on", "aws_vpc.main")`.
+  fn push_hcl(self, path: String, hcl: String) -> Document! {
+    self.push_node(path, tree.Unclear(0, tree.Key(0, self.checked(hcl)?)))
+  }
+
+  private fn push_node(self, path: String, node: Node) -> Document! {
+    if not self.has(path) {
+      return self.put(path, tree.Unclear(0, tree.Key(0, "[{self.new_text(node, 0, write.Between)}]")))
+    }
+    self.insert_node(path, -1, node)
+  }
+
+  // Puts an item before the one with this number, from 0.
+  fn insert(self, path: String, index: Int, given: Json) -> Document! {
+    self.insert_node(path, index, node_of_json(given)?)
+  }
+
+  private fn insert_node(self, path: String, index: Int, node: Node) -> Document! {
+    let spot = self.spot(path)
+    let list = match spot.value {
+      some(v) -> paths.without_parens(v)
+      none -> return Invalid("`{path}` is a block, not a list")
+    }
+    match list {
+      Items(at, items) -> {
+        let place = index < 0 or index > items.len() ? items.len() : index
+        self.new_part(at, items, place, fn(base, room) => self.new_text(node, base, room))
+      }
+      _ -> Invalid("`{path}` isn't a list between `[` and `]`")
+    }
+  }
+
+  // Puts a part between the `[]` or `\{}` at `piece`, as the one with this number.
+  private fn new_part(self, piece: Int, items: List[Node], index: Int, made: fn(Int, Room) -> String) -> Document! {
+    let s = self.source.text
+    let from = from_of(piece)
+    let to = to_of(piece)
+    let is_list = s.byte(from) == 91
+    let base = spaces_at(s, from)
+    if items.len() == 0 {
+      let inside = s.slice(from + 1, to - 1)
+      if is_list and inside.trim() == "" {
+        return self.changed([Edit(from + 1, to - 1, made(base, write.Between))])
+      }
+      let more = " ".repeat(base + self.how.indent)
+      let kept = inside.trim() == "" ? "\n" : inside.trim_end() + "\n"
+      let comma = is_list ? "," : ""
+      return self.changed([Edit(from + 1, to - 1, "{kept}{more}{made(base + self.how.indent, write.Before)}{comma}\n{" ".repeat(base)}")])
+    }
+
+    // Before another one.
+    if index < items.len() {
+      let at = from_of(piece_of(items[index]))
+      let before = spaces_at(s, at)
+      let start = line_start(s, at)
+      let own = s.slice(start, at).trim() == ""
+      let text = own ? made(before, write.Before) : made(base, write.Between)
+      return self.changed([own ? Edit(start, start, "{indentation(s, at)}{text},\n") : Edit(at, at, "{text}, ")])
+    }
+
+    // After the last one, which may need a comma first.
+    let last = to_of(piece_of(items[items.len() - 1]))
+    let comma = comma_after(s, last)
+    let after = comma < 0 ? last : comma + 1
+    if ends_line(s, after) or comment_after(s, after) != 0 {
+      let at = from_of(piece_of(items[items.len() - 1]))
+      let start = first_place(s, at, from)
+      let line = "{indentation(s, start)}{made(spaces_at(s, start), write.Before)}{is_list or comma >= 0 ? "," : ""}"
+      var edits = [self.line_after(after, line)]
+      if is_list and comma < 0 {
+        edits.push(Edit(last, last, ","))
+      }
+      return self.changed(edits)
+    }
+    self.changed([Edit(after, after, "{comma < 0 ? "," : ""} {made(base, write.Between)}")])
+  }
+
+  // ============================================================== blocks
+
+  /*
+    Adds an empty block at the end: `doc.add_block("cafe", ["laval"])`. Its path is
+    `cafe.laval` then, and `set` fills it.
+  */
+  fn add_block(self, kind: String, labels: List[String]) -> Document! {
+    self.with_block(Spot(paths.InFile, self.tree), kind, labels, "")
+  }
+
+  // The same in the block that a path leads to.
+  fn add_block_in(self, path: String, kind: String, labels: List[String]) -> Document! {
+    let b = match self.spot(path)?.block {
+      some(b) -> b
+      none -> return Invalid("`{path}` is a value, not a block")
+    }
+    self.with_block(Spot(paths.InBlock(b), b.body), kind, labels, "")
+  }
+
+  // Adds a block with what one of your types or a Map has: its fields become attributes.
+  fn add_block_with(self, kind: String, labels: List[String], given: Json) -> Document! {
+    let inside = write.encoded(given, self.how)
+    self.with_block(Spot(paths.InFile, self.tree), kind, labels, inside)
+  }
+
+  // Adds HCL as you write it to the end of the file.
+  fn append(self, hcl: String) -> Document! {
+    let s = self.source.text
+    let gap = s == "" or s.ends_with("\n") ? "" : "\n"
+    let end = hcl == "" or hcl.ends_with("\n") ? "" : "\n"
+    self.changed([Edit(s.len(), s.len(), gap + hcl + end)])
+  }
+
+  private fn with_block(self, spot: Spot, kind: String, labels: List[String], inside: String) -> Document! {
+    if not is_name(kind) {
+      return Invalid("`{kind}` can't be the name of a block: a name has letters, digits, `_` and `-`")
+    }
+    let s = self.source.text
+    var head = kind
+    for label in labels {
+      head += " {quoted_text(label, false)}"
+    }
+    let is_empty = spot.body.attributes.len() == 0 and spot.body.blocks.len() == 0
+    match spot.holder {
+      InBlock(b) -> {
+        if not s.slice(b.open, b.close).contains("\n") {
+          let gap = is_empty ? "" : "\n"
+          return self.on_lines(b, fn(base) => "{gap}{gap == "" ? "" : " ".repeat(base)}{head} \{\n{" ".repeat(base)}}")
+        }
+        let before = " ".repeat(spaces_at(s, from_of(b.at)) + self.how.indent)
+        let start = line_start(s, b.close)
+        self.changed([Edit(start, start, "{is_empty ? "" : "\n"}{before}{head} \{\n{before}}\n")])
+      }
+      _ -> {
+        let gap = s.trim() == "" ? "" : s.ends_with("\n") ? "\n" : "\n\n"
+        let lines = inside == "" ? "" : indented(inside, self.how.indent)
+        self.changed([Edit(s.len(), s.len(), "{gap}{head} \{\n{lines}}\n")])
+      }
+    }
+  }
+
+  // Gives a block other labels.
+  fn set_labels(self, path: String, labels: List[String]) -> Document! {
+    let b = match self.spot(path)?.block {
+      some(b) -> b
+      none -> return Invalid("`{path}` is a value, not a block")
+    }
+    var text = " "
+    for label in labels {
+      text += "{quoted_text(label, false)} "
+    }
+    self.changed([Edit(to_of(b.at), b.open, text)])
+  }
+
+  // ============================================================== names
+
+  // Another name for an attribute, the kind of a block or a key of an object.
+  fn rename(self, path: String, name: String) -> Document! {
+    let spot = self.spot(path)
+    let new = match spot.holder {
+      InObject(_) -> key_text(name, false)
+      InList(_) -> return Invalid("an item of a list has no name")
+      _ -> name
+    }
+    if not is_name(new) and not new.starts_with("\"") {
+      return Invalid("`{name}` can't be a name: a name has letters, digits, `_` and `-`")
+    }
+    let is_attribute = match spot.block {
+      some(_) -> false
+      none -> true
+    }
+    for a in spot.body.attributes {
+      if a.name == name and a.at != spot.name and is_attribute {
+        return Conflict("`{name}` is in this file already")
+      }
+    }
+    self.changed([Edit(from_of(spot.name), to_of(spot.name), new)])
+  }
+
+  /*
+    Another name for a variable, wherever it's used: `doc.rename_variable("var.old",
+    "var.new")` also changes `var.old.size`, and leaves `var.older` alone.
+  */
+  fn rename_variable(self, old: String, new: String) -> Document! {
+    let words = variable_steps(old)
+    let _ = variable_steps(new)?
+    var walk = Renaming(words, new)
+    for node in values_of(self.tree) {
+      walk.look(node)
+    }
+    walk.edits.len() == 0 ? self : self.changed(walk.edits)
+  }
+
+  /*
+    Goes through all expressions, from the outside to the inside. Where `work` gives a
+    text, that takes the place of the expression.
+  */
+  fn rewrite(self, work: fn(Expression) -> String?) -> Document! {
+    var walk = Rewriting(self.source, work)
+    for node in values_of(self.tree) {
+      walk.look(node)
+    }
+    walk.edits.len() == 0 ? self : self.changed(walk.edits)
+  }
+
+  // ============================================================== removing
+
+  // Takes something away, with its comments.
+  fn remove(self, path: String) -> Document! {
+    let spot = self.spot(path)
+    let s = self.source.text
+    let from = from_of(spot.piece)
+    let to = to_of(spot.piece)
+    let in_value = match spot.holder {
+      InObject(_), InList(_) -> true
+      _ -> false
+    }
+
+    // All of its lines, when they are only for it.
+    let start = line_start(s, from)
+    let comma = in_value ? comma_after(s, to) : -1
+    let after = comma < 0 ? to : comma + 1
+    let own = s.slice(start, from).trim() == "" and (ends_line(s, after) or comment_after(s, after) != 0)
+    if own {
+      return self.changed([without_gap(s, comments_start(s, start), next_line(s, after))])
+    }
+    if not in_value {
+      match spot.holder {
+        InBlock(b) -> return self.changed([Edit(b.open + 1, b.close, "")])
+        _ -> return self.changed([Edit(from, to, "")])
+      }
+    }
+    if comma >= 0 {
+      return self.changed([Edit(from, after_spaces(s, comma + 1), "")])
+    }
+
+    // The last one goes with the comma before it.
+    var before = from
+    while before > 0 and is_blank(s.byte(before - 1)) {
+      before -= 1
+    }
+    if s.byte(before - 1) == 44 {
+      before -= 1
+    }
+    self.changed([Edit(before, to, "")])
+  }
+
+  // Takes away all that a block has in it, or a file with an empty path.
+  fn clear(self, path: String) -> Document! {
+    if path == "" {
+      return self.changed([Edit(0, self.source.text.len(), "")])
+    }
+    match self.spot(path)?.block {
+      some(b) -> self.changed([Edit(b.open + 1, b.close, "")])
+      none -> Invalid("`{path}` is a value, not a block")
+    }
+  }
+
+  // ============================================================== comments
+
+  // Sets the comment at the end of the line. "" takes it away.
+  fn set_comment(self, path: String, comment: String) -> Document! {
+    if comment.contains("\n") {
+      return Invalid("a comment at the end of a line has one line: use `set_comment_above`")
+    }
+    let place = comment_place(self.spot(path)?)
+    let s = self.source.text
+    let old = comment_after(s, place)
+    let new = comment == "" ? "" : "# {comment}"
+    if old != 0 {
+      let from = comment == "" ? before_spaces(s, from_of(old)) : from_of(old)
+      return self.changed([Edit(from, to_of(old), new)])
+    }
+    if comment == "" {
+      return self
+    }
+    let comma = comma_after(s, place)
+    let at = comma < 0 ? place : comma + 1
+    if not ends_line(s, at) {
+      return Invalid("`{path}` shares its line with something else: use `set_comment_above`")
+    }
+    self.changed([Edit(at, at, " {new}")])
+  }
+
+  // Sets the comment above something, on as many lines as it has. "" takes it away.
+  fn set_comment_above(self, path: String, comment: String) -> Document! {
+    let spot = self.spot(path)
+    let s = self.source.text
+    let from = from_of(spot.piece)
+    let start = line_start(s, from)
+    if s.slice(start, from).trim() != "" {
+      return Invalid("`{path}` shares its line with something else")
+    }
+    var lines = ""
+    for line in comment == "" ? [] : comment.split("\n") {
+      lines += "{indentation(s, from)}{"# {line}".trim_end()}\n"
+    }
+    self.changed([Edit(comments_start(s, start), start, lines)])
+  }
+
+  // ============================================================== layout
+
+  // The usual layout, as `hcl.format` gives it.
+  fn format(self) -> Document! {
+    var out = self
+    out.source = Source(self.source.name, laid_out(self.source.text, self.tree, Layout(self.how.indent)))
+    out.tree = read(out.source, self.limits)?
+    out.tidy = true
+    out
+  }
+}
+
+private type Edit {
+  from: Int
+  to: Int
+  text: String
+}
+
+// Where the comment of something starts: after its value, or after the `\{` of a block.
+private fn comment_place(spot: Spot) -> Int {
+  match spot.block {
+    some(b) -> b.open + 1
+    none -> to_of(spot.piece)
+  }
+}
+
+private fn is_there(spot: Spot, steps: List[PathStep]) -> Bool {
+  spot.found == steps.len() and not spot.closed
+}
+
+private fn names_in(spot: Spot) -> List[String] {
+  var out: List[String] = []
+  match spot.holder {
+    InObject(node) -> match node {
+      Pairs(_, keys, _) -> {
+        for key in keys {
+          match key_of(key) {
+            some(name) -> out.push(name)
+            none -> {}
+          }
+        }
+      }
+      _ -> {}
+    }
+    InList(_) -> {}
+    _ -> {
+      for a in spot.body.attributes {
+        out.push(a.name)
+      }
+      var seen: Map[String, Bool] = {}
+      for b in spot.body.blocks {
+        var name = b.kind
+        for label in b.labels {
+          name += is_plain(label.text) ? ".{label.text}" : "[\"{label.text}\"]"
+        }
+        if not seen.has(name) {
+          out.push(name)
+        }
+        seen[name] = true
+      }
+    }
+  }
+  out
+}
+
+// The first steps of a path, as they are written.
+private fn shown(steps: List[PathStep], count: Int) -> String {
+  var out = ""
+  for i in 0..count {
+    let step = steps[i]
+    if step.is_index {
+      out += "[{step.index}]"
+    } else if is_plain(step.name) {
+      out += i == 0 ? step.name : ".{step.name}"
+    } else {
+      out += "[\"{step.name}\"]"
+    }
+  }
+  out
+}
+
+// ================================================================ lines of a text
+
+private fn cut(s: String, piece: Int) -> String {
+  s.slice(from_of(piece), to_of(piece))
+}
+
+private fn is_blank(c: Int) -> Bool {
+  c == 32 or c == 9 or c == 13 or c == 10
+}
+
+// Where the line starts that has this place.
+private fn line_start(s: String, at: Int) -> Int {
+  var i = at
+  while i > 0 and s.byte(i - 1) != 10 {
+    i -= 1
+  }
+  i
+}
+
+// Where the line after it starts.
+private fn next_line(s: String, at: Int) -> Int {
+  var i = at
+  while i < s.len() and s.byte(i) != 10 {
+    i++
+  }
+  i < s.len() ? i + 1 : i
+}
+
+// The spaces that a line starts with.
+private fn indentation(s: String, at: Int) -> String {
+  let start = line_start(s, at)
+  var i = start
+  while i < s.len() and (s.byte(i) == 32 or s.byte(i) == 9) {
+    i++
+  }
+  s.slice(start, i)
+}
+
+private fn spaces_at(s: String, at: Int) -> Int {
+  indentation(s, at).len()
+}
+
+private fn after_spaces(s: String, at: Int) -> Int {
+  var i = at
+  while i < s.len() and (s.byte(i) == 32 or s.byte(i) == 9) {
+    i++
+  }
+  i
+}
+
+private fn before_spaces(s: String, at: Int) -> Int {
+  var i = at
+  while i > 0 and (s.byte(i - 1) == 32 or s.byte(i - 1) == 9) {
+    i -= 1
+  }
+  i
+}
+
+// Whether nothing follows on the line.
+private fn ends_line(s: String, at: Int) -> Bool {
+  let i = after_spaces(s, at)
+  i == s.len() or s.byte(i) == 10 or s.byte(i) == 13
+}
+
+// The piece of the comment at the end of a line, with a comma before it or not, or 0.
+private fn comment_after(s: String, at: Int) -> Int {
+  let comma = comma_after(s, at)
+  let i = after_spaces(s, comma < 0 ? at : comma + 1)
+  if i >= s.len() or s.byte(i) != 35 and not starts_comment(s, i) {
+    return 0
+  }
+  if s.byte(i) == 47 and s.byte(i + 1) == 42 {
+    let end = parser.comment_end(s, i)
+    return ends_line(s, end) ? span(i, end) : 0
+  }
+  span(i, parser.line_end(s, i))
+}
+
+private fn starts_comment(s: String, i: Int) -> Bool {
+  s.byte(i) == 47 and i + 1 < s.len() and (s.byte(i + 1) == 47 or s.byte(i + 1) == 42)
+}
+
+// Where the comma after a part is, or -1. Line breaks and comments can come before it.
+private fn comma_after(s: String, at: Int) -> Int {
+  var i = at
+  while i < s.len() and (s.byte(i) == 32 or s.byte(i) == 9) {
+    i++
+  }
+  i < s.len() and s.byte(i) == 44 ? i : -1
+}
+
+// The first place of the line of a part, or of the line where it starts.
+private fn first_place(s: String, at: Int, least: Int) -> Int {
+  let start = line_start(s, at)
+  start > least ? after_spaces(s, start) : at
+}
+
+// Where the comments start that stand right above a line.
+private fn comments_start(s: String, line: Int) -> Int {
+  var start = line
+  while start > 0 {
+    var above = line_start(s, start - 1)
+    let words = s.slice(above, start).trim()
+    if words.starts_with("#") or words.starts_with("//") {
+      start = above
+      continue
+    }
+    if not words.ends_with("*/") {
+      break
+    }
+
+    // `/*` can be some lines up, and something else can stand before it.
+    var from = above
+    while from > 0 and not s.slice(from, start).contains("/*") {
+      from = line_start(s, from - 1)
+    }
+    if not s.slice(from, start).trim().starts_with("/*") {
+      break
+    }
+    start = from
+  }
+  start
+}
+
+// A comment without its signs.
+private fn plain_comment(s: String) -> String {
+  var out = s
+  if out.starts_with("#") {
+    out = out.slice(1, out.len())
+  } else if out.starts_with("//") or out.starts_with("/*") {
+    out = out.slice(2, out.len())
+  }
+  out.ends_with("*/") ? out.slice(0, out.len() - 2).trim() : out.trim()
+}
+
+// The spaces before the `=` of a new line, so that it stands below the one above it.
+private fn padding(s: String, last: tree.Attribute, name: String) -> String {
+  let end = to_of(last.at)
+  let width = after_spaces(s, end) - end + to_of(last.at) - from_of(last.at)
+  let spaces = width - name.len()
+  s.byte(end) == 32 and spaces > 0 ? " ".repeat(spaces) : " "
+}
+
+// Takes lines away, and one of the empty lines around them.
+private fn without_gap(s: String, from: Int, to: Int) -> Edit {
+  let above = line_start(s, from > 0 ? from - 1 : 0)
+  let free_above = from == 0 or s.slice(above, from).trim() == ""
+  let opens = from > 0 and s.slice(above, from).trim().ends_with("\{")
+  let end = next_line(s, to)
+  let free_below = to < s.len() and s.slice(to, end).trim() == ""
+  let closes = to == s.len() or s.slice(to, end).trim().starts_with("}")
+  if free_below and (free_above or opens) {
+    return Edit(from, end, "")
+  }
+  if closes and free_above and from > 0 {
+    return Edit(above, to, "")
+  }
+  Edit(from, to, "")
+}
+
+// The lines of a body one level deeper. Long texts stay where they are.
+private fn indented(s: String, spaces: Int) -> String {
+  " ".repeat(spaces) + laid_out_piece(s, spaces, spaces)
+}
+
+// ================================================================ all expressions
+
+private fn values_of(body: tree.Body) -> List[Node] {
+  var out: List[Node] = []
+  for a in body.attributes {
+    out.push(a.value)
+  }
+  for b in body.blocks {
+    out.append(values_of(b.body))
+  }
+  out
+}
+
+private fn variable_steps(name: String) -> List[String]! {
+  var out: List[String] = []
+  for word in name.split(".") {
+    if not is_name(word) {
+      return Invalid("`{name}` isn't a variable: write names with a `.` between them, like `var.city`")
+    }
+    out.push(word)
+  }
+  out
+}
+
+private type Renaming {
+  words: List[String]
+  new: String
+  edits: List[Edit] = []
+
+  var fn look(self, node: Node) {
+    let piece = prefix(node, self.words, self.words.len() - 1)
+    if piece != 0 {
+      self.edits.push(Edit(from_of(piece), to_of(piece), self.new))
+      return
+    }
+    for part in parts_of(node) {
+      self.look(part)
+    }
+  }
+}
+
+// The piece of the first names of a variable, when they are these. Or 0.
+private fn prefix(node: Node, words: List[String], last: Int) -> Int {
+  match node {
+    Variable(at, name) -> last == 0 and name == words[0] ? at : 0
+    Pick(at, from, name) -> {
+      last > 0 and name == words[last] and prefix(from, words, last - 1) != 0 ? at : 0
+    }
+    _ -> 0
+  }
+}
+
+private type Rewriting {
+  source: Source
+  work: fn(Expression) -> String?
+  edits: List[Edit] = []
+
+  var fn look(self, node: Node) {
+    let work = self.work
+    match work(expression_of(self.source, node, {})) {
+      some(text) -> {
+        self.edits.push(Edit(from_of(piece_of(node)), to_of(piece_of(node)), text))
+        return
+      }
+      none -> {}
+    }
+    for part in parts_of(node) {
+      match part {
+        // The letters of a template and the names of an object aren't expressions.
+        Literal(at, _) -> {
+          if is_template(node) {
+            continue
+          }
+          self.look(part)
+        }
+        Key(_, _) -> {}
+        _ -> self.look(part)
+      }
+    }
+  }
+}
+
+private fn is_template(node: Node) -> Bool {
+  match node {
+    Template(_, _), TextIf(_, _, _, _), TextFor(_, _, _, _) -> true
+    _ -> false
+  }
+}

@@ -1,0 +1,172 @@
+/*
+  What a file says, once it has been read: a tree.
+
+  `count = length(var.names) + 1` becomes an Attribute with
+
+    Binary(Plus, Call("length", [Pick(Variable("var"), "names")]), Literal(1))
+*/
+
+import values.value.{Value}
+
+enum Operator {
+  Or = "||"
+  And = "&&"
+  Equal = "=="
+  Different = "!="
+  Less = "<"
+  LessOrEqual = "<="
+  More = ">"
+  MoreOrEqual = ">="
+  Plus = "+"
+  Minus = "-"
+  Times = "*"
+  Divided = "/"
+  Rest = "%"
+
+  // What stands between two values that have none.
+  NoOperator = ""
+}
+
+// `at` is the piece of the text that a node stands for: see `span` in syntax/source.bx.
+enum Node {
+  Literal(at: Int, is_: Value)
+
+  // `city`, and `v` inside of `[for v in list: v]`: the place of `v` among the names of
+  // the `for`s around it. The item of a `[*]` is one of those, without a name.
+  Variable(at: Int, name: String)
+  Local(at: Int, place: Int, name: String)
+
+  // `a.b`, `a[b]`, `a.*.b` and `a[*].b`. `each` is what comes after the star.
+  Pick(at: Int, from: Node, name: String)
+  Index(at: Int, from: Node, key: Node)
+  Splat(at: Int, from: Node, each: Node)
+
+  Items(at: Int, items: List[Node])
+
+  // The keys and the values of `\{a = 1}`, in the order of the file.
+  Pairs(at: Int, keys: List[Node], items: List[Node])
+
+  // A key without quotes. `a.b` isn't one: did they mean "a.b" or (a.b)?
+  Key(at: Int, name: String)
+  Unclear(at: Int, of: Node)
+
+  // `[for k, v in of: each if keep]`. `key` says whether there is a `k`.
+  ForItems(at: Int, of: Node, key: Bool, each: Node, keep: Node?)
+  ForPairs(at: Int, of: Node, key: Bool, name: Node, each: Node, keep: Node?, group: Bool)
+
+  // `a ? b : c`
+  Choose(at: Int, when: Node, yes: Node, no: Node)
+  Binary(at: Int, how: Operator, left: Node, right: Node)
+  Not(at: Int, of: Node)
+  Negative(at: Int, of: Node)
+  Call(at: Int, name: String, given: List[Node], spread: Bool)
+  Parens(at: Int, of: Node)
+
+  // "a $\{b} c": the pieces. Only "$\{b}" is a Wrap: it's b itself, not its text.
+  Template(at: Int, parts: List[Node])
+  Wrap(at: Int, of: Node)
+
+  // `%\{ if when }yes%\{ else }no%\{ endif }` and `%\{ for k, v in of }each%\{ endfor }`
+  TextIf(at: Int, when: Node, yes: Node, no: Node)
+  TextFor(at: Int, of: Node, key: Bool, each: Node)
+
+  // Of a file in JSON: a text, which is a template when there are variables.
+  Json(at: Int, text: String)
+}
+
+// Which piece of the text it is.
+fn piece_of(node: Node) -> Int {
+  match node {
+    Literal(at, _) -> at
+    Variable(at, _) -> at
+    Local(at, _, _) -> at
+    Pick(at, _, _) -> at
+    Index(at, _, _) -> at
+    Splat(at, _, _) -> at
+    Items(at, _) -> at
+    Pairs(at, _, _) -> at
+    Key(at, _) -> at
+    Unclear(at, _) -> at
+    ForItems(at, _, _, _, _) -> at
+    ForPairs(at, _, _, _, _, _, _) -> at
+    Choose(at, _, _, _) -> at
+    Binary(at, _, _, _) -> at
+    Not(at, _) -> at
+    Negative(at, _) -> at
+    Call(at, _, _, _) -> at
+    Parens(at, _) -> at
+    Template(at, _) -> at
+    Wrap(at, _) -> at
+    TextIf(at, _, _, _) -> at
+    TextFor(at, _, _, _) -> at
+    Json(at, _) -> at
+  }
+}
+
+// The nodes right in this one, in the order of the file.
+fn parts_of(node: Node) -> List[Node] {
+  match node {
+    Pick(_, from, _) -> [from]
+    Index(_, from, key) -> [from, key]
+    Splat(_, from, each) -> [from, each]
+    Items(_, items) -> items
+    Pairs(_, keys, items) -> {
+      var out: List[Node] = []
+      for i in 0..keys.len() {
+        out.push(keys[i])
+        out.push(items[i])
+      }
+      out
+    }
+    ForItems(_, of, _, each, keep) -> with_last([of, each], keep)
+    ForPairs(_, of, _, name, each, keep, _) -> with_last([of, name, each], keep)
+    Choose(_, when, yes, no) -> [when, yes, no]
+    Binary(_, _, left, right) -> [left, right]
+    Not(_, of) -> [of]
+    Negative(_, of) -> [of]
+    Parens(_, of) -> [of]
+    Wrap(_, of) -> [of]
+    Unclear(_, of) -> [of]
+    Call(_, _, given, _) -> given
+    Template(_, parts) -> parts
+    TextIf(_, when, yes, no) -> [when, yes, no]
+    TextFor(_, of, _, each) -> [of, each]
+    Literal(_, _), Variable(_, _), Local(_, _, _), Key(_, _), Json(_, _) -> []
+  }
+}
+
+private fn with_last(nodes: List[Node], more: Node?) -> List[Node] {
+  var out = nodes
+  match more {
+    some(node) -> out.push(node)
+    none -> {}
+  }
+  out
+}
+
+// `name = value`. `at` is the name.
+type Attribute {
+  at: Int
+  name: String
+  value: Node
+}
+
+type Label {
+  at: Int
+  text: String
+}
+
+// `kind "label" \{ ... }`. `at` is the kind, `open` and `close` are the braces.
+type Block {
+  at: Int
+  kind: String
+  labels: List[Label]
+  open: Int
+  close: Int
+  body: Body
+}
+
+type Body {
+  attributes: List[Attribute] = []
+  blocks: List[Block] = []
+}

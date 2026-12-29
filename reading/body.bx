@@ -1,0 +1,753 @@
+/*
+  A body: what stands in a file, or between the `\{` and `}` of a block. It has attributes,
+  `city = "Montreal"`, and blocks, `cafe "plateau" \{ ... }`.
+*/
+
+import evaluating.scope.{Scope}
+import reading.expression.{Expression, Span, expression_of, span_of, with_values}
+import reading.schema.{BlockRule, Schema}
+import syntax.source.{Fault, Report, Source, did_you_mean, failure, from_of, span, to_of}
+import syntax.tree.{Node, piece_of}
+import text
+import values.value.{Value}
+
+// What was read of one text.
+private enum Inside {
+  Native(body: tree.Body)
+
+  // The objects of a JSON file that are this body together.
+  Objects(nodes: List[Node])
+}
+
+private type Part {
+  source: Source
+  inside: Inside
+
+  // The piece to show when something is missing.
+  at: Int
+
+  // What a `dynamic` block gives to what is in it.
+  given: Map[String, Value] = {}
+}
+
+type Attribute {
+  name: String
+  value: Expression
+  private source: Source
+  private at: Int
+
+  // Where its name is.
+  fn span(self) -> Span {
+    span_of(self.source, self.at)
+  }
+
+  // The same for the package.
+  fn piece(self) -> Int {
+    self.at
+  }
+}
+
+type Block {
+  kind: String
+  labels: List[String]
+  body: Body
+  private source: Source
+  private at: Int
+  private label_pieces: List[Int]
+
+  // Where its kind is.
+  fn span(self) -> Span {
+    span_of(self.source, self.at)
+  }
+
+  fn label_span(self, i: Int) -> Span {
+    span_of(self.source, i < self.label_pieces.len() ? self.label_pieces[i] : self.at)
+  }
+
+  // The label at a place, or "" when there's none.
+  fn label(self, i: Int) -> String {
+    i < self.labels.len() ? self.labels[i] : ""
+  }
+
+  // A failure about this block, for a program that finds something wrong with it.
+  fn refuse(self, message: String) -> Error {
+    failure(self.source, Fault(self.at, message))
+  }
+}
+
+// What `content` finds: what the schema names, and nothing else.
+type Content {
+  attributes: List[Attribute]
+  blocks: List[Block]
+
+  // What the schema doesn't name, after `partial`.
+  rest: Body
+
+  fn attribute(self, name: String) -> Attribute? {
+    for a in self.attributes {
+      if a.name == name {
+        return a
+      }
+    }
+    none
+  }
+
+  fn blocks_of(self, kind: String) -> List[Block] {
+    var out: List[Block] = []
+    for b in self.blocks {
+      if b.kind == kind {
+        out.push(b)
+      }
+    }
+    out
+  }
+}
+
+type Body {
+  private parts: List[Part] = []
+
+  // The names that `partial` gave away already.
+  private taken: List[String] = []
+
+  // The scope of `expand`, for `dynamic` blocks.
+  private scope: Scope = Scope()
+  private expands: Bool = false
+
+  // ============================================================== all there is
+
+  // All the attributes, for a body whose names the program doesn't know. In a JSON file,
+  // blocks look like attributes and are among them.
+  fn attributes(self) -> List[Attribute]! {
+    self.all_attributes(false)
+  }
+
+  // The same for a body that may have nothing else: a block in it is a failure.
+  fn only_attributes(self) -> List[Attribute]! {
+    self.all_attributes(true)
+  }
+
+  private fn all_attributes(self, alone: Bool) -> List[Attribute]! {
+    var report = Report()
+    var out: List[Attribute] = []
+    for part in self.parts {
+      match part.inside {
+        Native(body) -> {
+          for a in body.attributes {
+            if not self.taken.contains(a.name) {
+              out.push(attribute_of(part, a.at, a.name, a.value))
+            }
+          }
+          for b in alone ? body.blocks : [] {
+            if not self.taken.contains(b.kind) {
+              report.add(part.source, Fault(b.at, "a block `{b.kind}` has no place here: only attributes do, like `{b.kind} = ...`"))
+            }
+          }
+        }
+        Objects(nodes) -> {
+          for p in properties(part, nodes) {
+            if not self.taken.contains(p.name) {
+              out.push(attribute_of(part, p.at, p.name, p.node))
+            }
+          }
+        }
+      }
+    }
+    twice(out, report)?
+    out
+  }
+
+  /*
+    The blocks, in the order of the file: all of them, whatever their kind. A file in JSON
+    doesn't say what is a block, so there it's `content` that finds them.
+  */
+  fn blocks(self) -> List[Block]! {
+    var out: List[Block] = []
+    for part in self.parts {
+      match part.inside {
+        Native(body) -> {
+          for b in body.blocks {
+            if self.taken.contains(b.kind) {
+              continue
+            }
+            if self.expands and b.kind == "dynamic" {
+              for made in self.expanded(part, native_block(self, part, b), none) {
+                out.push(made)
+              }
+            } else {
+              out.push(native_block(self, part, b))
+            }
+          }
+        }
+        Objects(_) -> return failure(part.source, Fault(part.at, "a JSON file doesn't say which names are blocks: ask with `content` and a schema"))
+      }
+    }
+    out
+  }
+
+  // The attribute with this name, or `none`.
+  fn attribute(self, name: String) -> Attribute? {
+    var found: Attribute? = none
+    for part in self.parts {
+      match part.inside {
+        Native(body) -> {
+          for a in body.attributes {
+            if a.name == name {
+              return attribute_of(part, a.at, a.name, a.value)
+            }
+          }
+        }
+        Objects(nodes) -> {
+          for p in properties(part, nodes) {
+            if p.name == name {
+              found = attribute_of(part, p.at, p.name, p.node)
+            }
+          }
+        }
+      }
+    }
+    found
+  }
+
+  // The blocks of a kind, with this many labels.
+  fn blocks_of(self, kind: String, labels: Int) -> List[Block]! {
+    var names: List[String] = []
+    for i in 0..labels {
+      names.push("label {i + 1}")
+    }
+    self.partial(Schema([], [BlockRule(kind, names)]))?.blocks
+  }
+
+  // A failure about this body, for a program that misses something in it.
+  fn refuse(self, message: String) -> Error {
+    self.parts.len() == 0 ? Invalid(message) : failure(self.parts[0].source, Fault(self.parts[0].at, message))
+  }
+
+  // Whether nothing is in it.
+  fn is_empty(self) -> Bool {
+    for part in self.parts {
+      match part.inside {
+        Native(body) -> {
+          if body.attributes.len() > 0 or body.blocks.len() > 0 {
+            return false
+          }
+        }
+        Objects(nodes) -> {
+          if properties(part, nodes).len() > 0 {
+            return false
+          }
+        }
+      }
+    }
+    true
+  }
+
+  fn is_json(self) -> Bool {
+    for part in self.parts {
+      match part.inside {
+        Objects(_) -> return true
+        _ -> {}
+      }
+    }
+    false
+  }
+
+  // ============================================================== with a schema
+
+  // What the schema names. Anything else in the body is a failure, and so is a required
+  // attribute that isn't there.
+  fn content(self, schema: Schema) -> Content! {
+    self.look(schema, true)
+  }
+
+  // The same, and what the schema doesn't name is in `rest`.
+  fn partial(self, schema: Schema) -> Content! {
+    self.look(schema, false)
+  }
+
+  private fn look(self, schema: Schema, strict: Bool) -> Content! {
+    var report = Report()
+    var attributes: List[Attribute] = []
+    var blocks: List[Block] = []
+    for part in self.parts {
+      match part.inside {
+        Native(body) -> {
+          for a in body.attributes {
+            if self.taken.contains(a.name) {
+              continue
+            }
+            if schema.has_attribute(a.name) {
+              attributes.push(attribute_of(part, a.at, a.name, a.value))
+            } else if strict {
+              report.add(part.source, Fault(a.at, no_attribute(schema, a.name)))
+            }
+          }
+          for b in body.blocks {
+            if self.taken.contains(b.kind) {
+              continue
+            }
+            if self.expands and b.kind == "dynamic" {
+              let made = self.expanded(part, native_block(self, part, b), schema) catch e {
+                report.add_error(e)
+                continue
+              }
+              blocks.append(made)
+              continue
+            }
+            match schema.block_rule(b.kind) {
+              some(rule) -> {
+                match labels_fit(b, rule) {
+                  some(fault) -> report.add(part.source, fault)
+                  none -> blocks.push(native_block(self, part, b))
+                }
+              }
+              none -> {
+                if strict {
+                  report.add(part.source, Fault(b.at, no_block(schema, b.kind)))
+                }
+              }
+            }
+          }
+        }
+        Objects(nodes) -> {
+          for p in properties(part, nodes) {
+            if self.taken.contains(p.name) {
+              continue
+            }
+            match schema.block_rule(p.name) {
+              some(rule) -> {
+                let found = json_blocks(self, part, p, rule) catch e {
+                  report.add_error(e)
+                  continue
+                }
+                blocks.append(found)
+                continue
+              }
+              none -> {}
+            }
+            if schema.has_attribute(p.name) {
+              attributes.push(attribute_of(part, p.at, p.name, p.node))
+            } else if self.expands and p.name == "dynamic" {
+              let all = json_blocks(self, part, p, BlockRule("dynamic", ["kind"])) catch e {
+                report.add_error(e)
+                continue
+              }
+              for b in all {
+                let made = self.expanded(part, b, schema) catch e {
+                  report.add_error(e)
+                  continue
+                }
+                blocks.append(made)
+              }
+            } else if strict {
+              report.add(part.source, Fault(p.at, no_name(schema, p.name)))
+            }
+          }
+        }
+      }
+    }
+
+    for rule in schema.attributes {
+      if rule.required and not has(attributes, rule.name) and self.parts.len() > 0 {
+        let part = self.parts[0]
+        report.add(part.source, Fault(part.at, "the attribute `{rule.name}` is required, and it isn't here"))
+      }
+    }
+    twice(attributes, report)?
+
+    var rest = self
+    rest.taken.append(schema.names())
+    rest.taken.append(schema.kinds())
+    Content(attributes, blocks, rest)
+  }
+
+  // ============================================================== more than one file
+
+  // Both bodies as one: Terraform reads all files of a folder like this.
+  fn merged(self, other: Body) -> Body {
+    var out = self
+    out.parts.append(other.parts)
+    out
+  }
+
+  // ============================================================== places
+
+  /*
+    The blocks around a place of the file, the outermost first; for an editor. `line` and
+    `column` start at 1.
+  */
+  fn blocks_at(self, line: Int, column: Int) -> List[Block] {
+    for part in self.parts {
+      match part.inside {
+        Native(body) -> {
+          let at = byte_at(part.source.text, line, column)
+          for b in body.blocks {
+            if at >= from_of(b.at) and at <= b.close {
+              let block = native_block(self, part, b)
+              var out = [block]
+              out.append(block.body.blocks_at(line, column))
+              return out
+            }
+          }
+        }
+        _ -> {}
+      }
+    }
+    []
+  }
+
+  // The attribute at a place, also of a block in here.
+  fn attribute_at(self, line: Int, column: Int) -> Attribute? {
+    let around = self.blocks_at(line, column)
+    let body = around.len() > 0 ? around[around.len() - 1].body : self
+    for part in body.parts {
+      match part.inside {
+        Native(inside) -> {
+          let at = byte_at(part.source.text, line, column)
+          for a in inside.attributes {
+            if at >= from_of(a.at) and at <= to_of(piece_of(a.value)) {
+              return attribute_of(part, a.at, a.name, a.value)
+            }
+          }
+        }
+        _ -> {}
+      }
+    }
+    none
+  }
+
+  // ============================================================== dynamic blocks
+
+  /*
+    The body with its `dynamic` blocks written out, here and in all its blocks:
+
+      dynamic "cafe" \{
+        for_each = var.cafes
+        labels   = [cafe.key]
+        content \{ city = cafe.value }
+      }
+  */
+  fn expand(self, scope: Scope) -> Body {
+    var out = self
+    out.scope = scope
+    out.expands = true
+    out
+  }
+
+  private fn expanded(self, part: Part, block: Block, schema: Schema?) -> List[Block]! {
+    if block.labels.len() != 1 {
+      return block.refuse("a `dynamic` block has one label: the kind of the blocks it makes")
+    }
+    let kind = block.labels[0]
+    var names = 0
+    match schema {
+      some(s) -> match s.block_rule(kind) {
+        some(rule) -> names = rule.labels.len()
+        none -> return []
+      }
+      none -> names = -1
+    }
+
+    let asked = Schema().required("for_each").optional("iterator").optional("labels").block("content", [])
+    let inside = block.body.content(asked)
+    let contents = inside.blocks
+    if contents.len() != 1 {
+      return block.refuse("a `dynamic` block needs one block `content`, with what goes into each block")
+    }
+    let name = match inside.attribute("iterator") {
+      some(a) -> a.value.path()?.root
+      none -> kind
+    }
+    let each = match inside.attribute("for_each") {
+      some(a) -> a.value
+      none -> return block.refuse("a `dynamic` block needs `for_each`")
+    }
+    let all = each.evaluate(self.scope)
+    let given = all.unmarked()
+    if not given.is_known() {
+      return each.refuse("how many blocks this makes isn't known yet")
+    }
+    if given.is_null() {
+      return each.refuse("`for_each` can't be null: `[]` makes no blocks")
+    }
+    let kinds = given.kind()
+    let is_set = match kinds {
+      SetType(_) -> true
+      _ -> false
+    }
+    match kinds {
+      TextType, NumberType, BoolType, AnyType -> return each.refuse("`for_each` takes a list, a set, a map or an object")
+      _ -> {}
+    }
+
+    var out: List[Block] = []
+    let keys = given.keys()
+    let items = given.items()
+    for i in 0..items.len() {
+      let key = keys.len() > 0 ? value.Text(keys[i]) : is_set ? items[i] : value.Whole(i)
+      let item = value.Object(value.Fields(["key", "value"], [key, items[i]]))
+      var more = part.given
+      more[name] = item
+      var labels: List[String] = []
+      match inside.attribute("labels") {
+        some(a) -> {
+          for e in a.value.list()? {
+            let v = with_values(e, more).evaluate(self.scope)
+            match v.unmarked() {
+              Text(s) -> labels.push(s)
+              _ -> return e.refuse("a label is a string")
+            }
+          }
+        }
+        none -> {}
+      }
+      if names >= 0 and labels.len() != names {
+        return block.refuse("a block `{kind}` has {names} {names == 1 ? "label" : "labels"}, and `labels` gives {labels.len()}")
+      }
+      var body = contents[0].body
+      body.parts = with_given(body.parts, more)
+      out.push(Block(kind, labels, body, block.source, block.at, []))
+    }
+    out
+  }
+}
+
+private fn with_given(parts: List[Part], given: Map[String, Value]) -> List[Part] {
+  var out: List[Part] = []
+  for part in parts {
+    var p = part
+    p.given = given
+    out.push(p)
+  }
+  out
+}
+
+// ================================================================ making them
+
+fn native_body(from: Source, body: tree.Body) -> Body {
+  Body([Part(from, Native(body), 0)])
+}
+
+// The body of a JSON file: an object, or a list of them.
+fn json_body(from: Source, node: Node) -> Body! {
+  Body([Part(from, Objects(objects(from, node)), start_of(piece_of(node)))])
+}
+
+// The first letter of a piece.
+private fn start_of(piece: Int) -> Int {
+  span(from_of(piece), from_of(piece) + 1)
+}
+
+private fn attribute_of(part: Part, at: Int, name: String, node: Node) -> Attribute {
+  Attribute(name, expression_of(part.source, node, part.given), part.source, at)
+}
+
+private fn native_block(outer: Body, part: Part, b: tree.Block) -> Block {
+  var labels: List[String] = []
+  var pieces: List[Int] = []
+  for label in b.labels {
+    labels.push(label.text)
+    pieces.push(label.at)
+  }
+  let body = Body([Part(part.source, Native(b.body), b.at, part.given)], [], outer.scope, outer.expands)
+  Block(b.kind, labels, body, part.source, b.at, pieces)
+}
+
+// A block of a file by itself, for the package.
+fn block_of(from: Source, b: tree.Block) -> Block {
+  native_block(Body(), Part(from, Native(tree.Body()), 0), b)
+}
+
+// ================================================================ JSON
+
+private type Property {
+  at: Int
+  name: String
+  node: Node
+}
+
+private fn objects(from: Source, node: Node) -> List[Node]! {
+  match node {
+    Pairs(_, _, _) -> [node]
+    Items(_, items) -> {
+      for item in items {
+        match item {
+          Pairs(_, _, _) -> {}
+          _ -> return failure(from, Fault(piece_of(item), "here goes an object between `\{` and `}`"))
+        }
+      }
+      items
+    }
+    _ -> return failure(from, Fault(piece_of(node), "here goes an object between `\{` and `}`, or a list of them"))
+  }
+}
+
+private fn properties(part: Part, nodes: List[Node]) -> List[Property] {
+  var out: List[Property] = []
+  for node in nodes {
+    match node {
+      Pairs(_, keys, items) -> {
+        for i in 0..keys.len() {
+          match keys[i] {
+            // "//" is a comment, which JSON has no other way to write.
+            Json(at, name) -> {
+              if name != "//" {
+                out.push(Property(at, name, items[i]))
+              }
+            }
+            _ -> {}
+          }
+        }
+      }
+      _ -> {}
+    }
+  }
+  out
+}
+
+// `\{"cafe": \{"plateau": \{...}}}` as blocks with one label.
+private fn json_blocks(outer: Body, part: Part, p: Property, rule: BlockRule) -> List[Block]! {
+  var found = JsonBlocks(outer, part, p, rule)
+  found.go(p.node, [], [])?
+  found.out
+}
+
+private type JsonBlocks {
+  outer: Body
+  part: Part
+  property: Property
+  rule: BlockRule
+  out: List[Block] = []
+
+  var fn go(self, node: Node, labels: List[String], pieces: List[Int]) -> ! {
+    let from = self.part.source
+    if labels.len() < self.rule.labels.len() {
+      let what = self.rule.labels[labels.len()]
+      let all = objects(from, node) catch _ {
+        return failure(from, Fault(piece_of(node), "here goes an object, whose names are the {what} of each block `{self.rule.kind}`"))
+      }
+      for p in properties(self.part, all) {
+        self.go(p.node, with_text(labels, p.name), with_piece(pieces, p.at))?
+      }
+      return
+    }
+
+    match node {
+      Literal(at, v) -> {
+        if v.is_null() {
+          return
+        }
+        return failure(from, Fault(at, "here goes an object between `\{` and `}`, for a block `{self.rule.kind}`"))
+      }
+      Items(_, items) -> {
+        for item in items {
+          self.add(item, labels, pieces)?
+        }
+      }
+      _ -> self.add(node, labels, pieces)?
+    }
+  }
+
+  private var fn add(self, node: Node, labels: List[String], pieces: List[Int]) -> ! {
+    let from = self.part.source
+    match node {
+      Pairs(at, _, _) -> {
+        let part = Part(from, Objects([node]), start_of(at), self.part.given)
+        let body = Body([part], [], self.outer.scope, self.outer.expands)
+        self.out.push(Block(self.rule.kind, labels, body, from, self.property.at, pieces))
+      }
+      _ -> return failure(from, Fault(piece_of(node), "here goes an object between `\{` and `}`, for a block `{self.rule.kind}`"))
+    }
+  }
+}
+
+private fn with_text(items: List[String], item: String) -> List[String] {
+  var out = items
+  out.push(item)
+  out
+}
+
+private fn with_piece(items: List[Int], item: Int) -> List[Int] {
+  var out = items
+  out.push(item)
+  out
+}
+
+// ================================================================ messages
+
+private fn has(all: List[Attribute], name: String) -> Bool {
+  for a in all {
+    if a.name == name {
+      return true
+    }
+  }
+  false
+}
+
+// The failures so far, and one for each name that came twice: in two files, or in JSON.
+private fn twice(all: List[Attribute], before: Report) -> ! {
+  var report = before
+  var seen: Map[String, Bool] = {}
+  for a in all {
+    if seen.has(a.name) {
+      report.add(a.source, Fault(a.at, "`{a.name}` is set already: remove one of the two"))
+    }
+    seen[a.name] = true
+  }
+  if not report.is_empty() {
+    return report.failure()
+  }
+}
+
+private fn labels_fit(b: tree.Block, rule: BlockRule) -> Fault? {
+  if b.labels.len() < rule.labels.len() {
+    let missing = rule.labels[b.labels.len()]
+    return Fault(b.at, "a block `{b.kind}` needs its {missing}: `{b.kind}{" \"...\"".repeat(rule.labels.len())} \{`")
+  }
+  if b.labels.len() > rule.labels.len() {
+    let count = rule.labels.len()
+    let takes = count == 0 ? "no label" : count == 1 ? "only one label, its {rule.labels[0]}" : "only {count} labels"
+    return Fault(b.labels[count].at, "a block `{b.kind}` has {takes}: remove this one")
+  }
+  none
+}
+
+private fn no_attribute(schema: Schema, name: String) -> String {
+  if schema.kinds().contains(name) {
+    return "`{name}` is a block here: write `{name} \{ ... }`, without `=`"
+  }
+  "there's no attribute `{name}` here{did_you_mean(name, schema.names(), allowed(schema.names()))}"
+}
+
+private fn no_block(schema: Schema, kind: String) -> String {
+  if schema.has_attribute(kind) {
+    return "`{kind}` is an attribute here: write `{kind} = ...`"
+  }
+  "there's no block `{kind}` here{did_you_mean(kind, schema.kinds(), allowed(schema.kinds()))}"
+}
+
+private fn no_name(schema: Schema, name: String) -> String {
+  var all = schema.names()
+  all.append(schema.kinds())
+  "there's no `{name}` here{did_you_mean(name, all, allowed(all))}"
+}
+
+private fn allowed(names: List[String]) -> String {
+  names.len() == 0 or names.len() > 10 ? "" : ": there is {names.join(", ")}"
+}
+
+private fn byte_at(s: String, line: Int, column: Int) -> Int {
+  var i = 0
+  var now = 1
+  while i < s.len() and now < line {
+    if s.byte(i) == 10 {
+      now++
+    }
+    i++
+  }
+  var left = column
+  while i < s.len() and left > 1 and s.byte(i) != 10 {
+    i = text.next_grapheme(s, i)
+    left -= 1
+  }
+  i
+}

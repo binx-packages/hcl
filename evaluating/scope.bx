@@ -1,0 +1,145 @@
+/*
+  What a file may use: variables, functions, and how much work.
+*/
+
+import functions.builtin.{ALL, Builtin}
+import functions.own.{Function}
+import syntax.json_text.{json_value}
+import values.value.{Type, Value}
+
+/*
+  A scope is made step by step, and each step gives a new one. So a block inside of
+  another gets what is around it, and more:
+
+    let around = hcl.scope().standard().set("city", "Montreal")
+    let inside = around.set("street", "rue Rachel")
+*/
+type Scope {
+  private variables: Map[String, Value] = {}
+  private own: Map[String, Function] = {}
+  private usual: Map[String, Builtin] = {}
+
+  // One step is about one value looked at, or 8 bytes of text made. 0: no limit. A value
+  // takes some 100 bytes, so this many are 300 MB.
+  private work: Int = 3_000_000
+
+  // Whether some value could be unknown, or have marks.
+  private unknowns: Bool = false
+  private marks: Bool = false
+
+  // Gives a variable a value: a text, a number, a list, a Map, one of your types.
+  fn set(self, name: String, given: Json) -> Scope {
+    self.value(name, json_value(given, 1000) catch value.NOTHING)
+  }
+
+  // The same with a value of this package.
+  fn value(self, name: String, given: Value) -> Scope {
+    var out = self
+    out.variables[name] = given
+    out.unknowns = self.unknowns or not given.is_whole()
+    out.marks = self.marks or has_marks(given)
+    out
+  }
+
+  // A variable whose value isn't known yet, only its type. What is made from it is
+  // unknown too, and every mistake that can be seen without it is still found.
+  fn unknown(self, name: String, of: Type) -> Scope {
+    self.value(name, value.Unknown(of))
+  }
+
+  // Adds a function of the program. It goes before one of the package with that name.
+  fn function(self, add: Function) -> Scope {
+    var out = self
+    out.own[add.name] = add
+    out.unknowns = true
+    out.marks = true
+    out
+  }
+
+  fn functions(self, add: List[Function]) -> Scope {
+    var out = self
+    for f in add {
+      out = out.function(f)
+    }
+    out
+  }
+
+  // Allows all the functions of the package.
+  fn standard(self) -> Scope {
+    self.allow(ALL)
+  }
+
+  // Allows these functions.
+  fn allow(self, names: List[Builtin]) -> Scope {
+    var out = self
+    for name in names {
+      out.usual[name.text()] = name
+      if name == "sensitive" {
+        out.marks = true
+      }
+    }
+    out
+  }
+
+  // Takes functions away again.
+  fn without(self, names: List[Builtin]) -> Scope {
+    var out = self
+    for name in names {
+      let _ = out.usual.remove(name.text())
+    }
+    out
+  }
+
+  // How many steps one evaluation may take. 0: no limit.
+  fn limit(self, steps: Int) -> Scope {
+    var out = self
+    out.work = steps
+    out
+  }
+
+  // The names of all variables, or of all functions, in alphabetical order.
+  fn variable_names(self) -> List[String] {
+    var out = self.variables.keys()
+    out.sort()
+    out
+  }
+
+  fn function_names(self) -> List[String] {
+    var out = self.own.keys()
+    for name in self.usual.keys() {
+      if not self.own.has(name) {
+        out.push(name)
+      }
+    }
+    out.sort()
+    out
+  }
+}
+
+// What the evaluator asks. Not for programs: `private` keeps the fields from changing.
+type Allowed {
+  variables: Map[String, Value]
+  functions: Map[String, Function]
+  builtins: Map[String, Builtin]
+  work: Int
+  unknowns: Bool
+  marks: Bool
+}
+
+fn allowed(s: Scope) -> Allowed {
+  Allowed(s.variables, s.own, s.usual, s.work, s.unknowns, s.marks)
+}
+
+fn has_marks(v: Value) -> Bool {
+  match v {
+    Marked(_, _) -> true
+    _ -> {
+      for item in v.items() {
+        if has_marks(item) {
+          return true
+        }
+      }
+      false
+    }
+  }
+}

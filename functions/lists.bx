@@ -1,0 +1,645 @@
+/*
+  The functions that work with lists, sets, maps and objects.
+*/
+
+import evaluating.evaluator.{compared_with}
+import functions.asked.{Asked, wrong}
+import text
+import values.convert.{converted, unify}
+import values.numbers
+import values.value.{Fields, Gathering, NOTHING, Type, Value, distinct, equal, number_of, order, same_type}
+
+// ================================================================ making a list
+
+// The items as a list when they came from one, or a tuple when they came from that.
+private fn like(from: Value, items: List[Value]) -> Value {
+  match from {
+    Listed(of, _) -> value.Listed(of, items)
+    SetOf(of, _) -> value.Listed(of, items)
+    _ -> value.Tuple(items)
+  }
+}
+
+private fn is_set(v: Value) -> Bool {
+  match v {
+    SetOf(_, _) -> true
+    _ -> false
+  }
+}
+
+// ================================================================ asking
+
+fn length(a: Asked) -> Value! {
+  match a.values[0] {
+    Listed(_, _), SetOf(_, _), Tuple(_), Mapped(_, _), Object(_) -> value.Whole(a.values[0].len())
+    Text(s) -> value.Whole(text.grapheme_count(s))
+    _ -> return wrong(0, "only a list, a set, a map, an object or a string has a length, not {a.values[0].kind().described()}")
+  }
+}
+
+fn contains(a: Asked) -> Value! {
+  let wanted = a.values[1]
+  let whole = wanted.is_whole()
+  var known = true
+  for item in a.list(0) {
+    match compared_with(item, wanted, whole) {
+      Bool(on) -> {
+        if on {
+          return value.Bool(true)
+        }
+      }
+      _ -> known = false
+    }
+  }
+
+  // An unknown one could be it.
+  known ? value.Bool(false) : value.Unknown(value.BoolType)
+}
+
+fn set_has(a: Asked) -> Value {
+  let of = match a.values[0] {
+    SetOf(of, _) -> of
+    _ -> value.AnyType
+  }
+  let wanted = converted(a.values[1], of) catch _ {
+    return value.Bool(false)
+  }
+  for item in a.items(0) {
+    if equal(item, wanted) {
+      return value.Bool(true)
+    }
+  }
+  value.Bool(false)
+}
+
+fn has_index(a: Asked) -> Value! {
+  let key = a.values[1]
+  match a.values[0] {
+    Listed(_, items) -> value.Bool(is_place(key, items.len()))
+    Tuple(items) -> value.Bool(is_place(key, items.len()))
+    Mapped(_, fields) -> value.Bool(is_name_in(key, fields))
+    Object(fields) -> value.Bool(is_name_in(key, fields))
+    _ -> return wrong(0, "a list, a map or an object is required")
+  }
+}
+
+private fn is_place(key: Value, count: Int) -> Bool {
+  match key {
+    Whole(n) -> n >= 0 and n < count
+    _ -> false
+  }
+}
+
+private fn is_name_in(key: Value, fields: Fields) -> Bool {
+  match key {
+    Text(name) -> fields.has(name)
+    _ -> false
+  }
+}
+
+// Where in a list a value is.
+fn index(a: Asked) -> Value! {
+  let items = a.list(0)
+  for i in 0..items.len() {
+    if equal(items[i], a.values[1]) {
+      return value.Whole(i)
+    }
+  }
+  return wrong(1, "the list has no such item: `contains` says whether it does")
+}
+
+// The item at a place. After the last comes the first again, and -1 is the last.
+fn element(a: Asked) -> Value! {
+  let items = a.list(0)
+  let place = a.whole(1, -1_000_000_000_000_000, 1_000_000_000_000_000)
+  if is_set(a.values[0]) {
+    return wrong(0, "a set has no order: `tolist` makes a list of it")
+  }
+  if items.len() == 0 {
+    return wrong(0, "an empty list has no item to give")
+  }
+  let rest = place % items.len()
+  items[rest < 0 ? rest + items.len() : rest]
+}
+
+fn lookup(a: Asked) -> Value! {
+  let of = match a.values[0] {
+    Mapped(of, _) -> of
+    Object(_) -> value.AnyType
+    _ -> return wrong(0, "a map or an object is required, and this is {a.values[0].kind().described()}")
+  }
+  match a.values[0].get(a.text(1)) {
+    some(found) -> found
+    none -> {
+      if a.len() < 3 {
+        return wrong(1, "there's no `{a.text(1)}`: a third argument says what it is then")
+      }
+      converted(a.values[2], of) catch e {
+        return wrong(2, "this must be as the other values of the map: {e.message}")
+      }
+    }
+  }
+}
+
+fn keys(a: Asked) -> Value! {
+  var out: List[Value] = []
+  match a.values[0] {
+    Mapped(_, fields) -> {
+      for name in fields.names {
+        out.push(value.Text(name))
+      }
+      value.Listed(value.TextType, out)
+    }
+    Object(fields) -> {
+      for name in fields.names {
+        out.push(value.Text(name))
+      }
+      value.Tuple(out)
+    }
+    _ -> return wrong(0, "a map or an object is required, and this is {a.values[0].kind().described()}")
+  }
+}
+
+fn values_of(a: Asked) -> Value! {
+  match a.values[0] {
+    Mapped(of, fields) -> value.Listed(of, fields.values)
+    Object(fields) -> value.Tuple(fields.values)
+    _ -> return wrong(0, "a map or an object is required, and this is {a.values[0].kind().described()}")
+  }
+}
+
+// ================================================================ choosing
+
+// The first that isn't null, nor an empty text. All get one type.
+fn coalesce(a: Asked) -> Value! {
+  var types: List[Type] = []
+  for v in a.values {
+    let kind = v.kind()
+    if not v.is_null() or not kind.is_any() {
+      types.push(kind)
+    }
+  }
+  let to = match unify(types) {
+    some(t) -> t
+    none -> {
+      if types.len() == 0 {
+        return Invalid("all that it was given is null")
+      }
+      return Invalid("all that it was given must be of one type")
+    }
+  }
+  for v in a.values {
+    if not v.is_null() and (v.text() ?? "-") != "" {
+      return converted(v, to)
+    }
+  }
+  return Invalid("all that it was given is null or an empty string")
+}
+
+// The first list that isn't empty.
+fn coalesce_list(a: Asked) -> Value! {
+  for i in 0..a.len() {
+    if not a.values[i].is_null() and a.list(i)?.len() > 0 {
+      return a.values[i]
+    }
+  }
+  return Invalid("all the lists are empty or null")
+}
+
+// Without the texts that are empty, and null.
+fn compact(a: Asked) -> Value {
+  var out: List[Value] = []
+  for item in a.items(0) {
+    if (item.text() ?? "") != "" {
+      out.push(item)
+    }
+  }
+  value.Listed(value.TextType, out)
+}
+
+// The only item, or null of an empty list.
+fn one(a: Asked) -> Value! {
+  let items = a.list(0)
+  if items.len() > 1 {
+    return wrong(0, "this has {items.len()} items, where at most one is expected")
+  }
+  items.len() == 0 ? NOTHING : items[0]
+}
+
+fn all_true(a: Asked) -> Value {
+  for item in a.items(0) {
+    if not (item.bool() ?? false) {
+      return value.Bool(false)
+    }
+  }
+  value.Bool(true)
+}
+
+fn any_true(a: Asked) -> Value {
+  for item in a.items(0) {
+    if item.bool() ?? false {
+      return value.Bool(true)
+    }
+  }
+  value.Bool(false)
+}
+
+// The values whose key is one of the wanted: both lists go side by side.
+fn match_keys(a: Asked) -> Value! {
+  let from = a.list(0)
+  let names = a.list(1)
+  let wanted = a.list(2)
+  if from.len() != names.len() {
+    return wrong(1, "there are {from.len()} values and {names.len()} keys: they must be as many")
+  }
+  a.room(names.len() * wanted.len())?
+  var out: List[Value] = []
+  for i in 0..from.len() {
+    for w in wanted {
+      if equal(names[i], w) {
+        out.push(from[i])
+        break
+      }
+    }
+  }
+  like(a.values[0], out)
+}
+
+// ================================================================ cutting and joining
+
+fn slice(a: Asked) -> Value! {
+  let items = a.list(0)
+  if is_set(a.values[0]) {
+    return wrong(0, "a set has no order: `tolist` makes a list of it")
+  }
+  let from = a.whole(1, 0, items.len())
+  let to = a.whole(2, 0, items.len())
+  if from > to {
+    return wrong(1, "the start, {from}, comes after the end, {to}")
+  }
+  like(a.values[0], items.slice(from, to))
+}
+
+fn chunk_list(a: Asked) -> Value! {
+  let items = a.list(0)
+  let size = a.whole(1, 0, 1_000_000_000_000)
+  let of = match a.values[0] {
+    Listed(of, _) -> of
+    _ -> value.AnyType
+  }
+  var out: List[Value] = []
+  var from = 0
+  let step = size == 0 ? items.len() : size
+  while from < items.len() {
+    let to = from + step < items.len() ? from + step : items.len()
+    out.push(value.Listed(of, items.slice(from, to)))
+    from = to
+  }
+  value.Listed(value.ListType(of), out)
+}
+
+fn concat(a: Asked) -> Value! {
+  if a.len() == 0 {
+    return Invalid("it needs a list")
+  }
+  var out: List[Value] = []
+  var of = value.AnyType
+  var alike = true
+  for i in 0..a.len() {
+    let items = a.list(i)
+    if is_set(a.values[i]) {
+      return wrong(i, "a set has no order: `tolist` makes a list of it")
+    }
+    match a.values[i] {
+      Listed(x, _) -> {
+        alike = alike and (i == 0 or same_type(x, of))
+        of = x
+      }
+      _ -> alike = false
+    }
+    a.room(out.len() + items.len())?
+    out.append(items)
+  }
+  alike ? value.Listed(of, out) : value.Tuple(out)
+}
+
+// Lists in lists as one list.
+fn flatten(a: Asked) -> Value! {
+  let items = a.list(0)
+  var flat = Flat(most: a.most)
+  flat.add(items)?
+  flat.known ? value.Tuple(flat.items) : value.Unknown(value.AnyType)
+}
+
+private type Flat {
+  items: List[Value] = []
+  most: Int
+  known: Bool = true
+
+  var fn add(self, items: List[Value]) -> ! {
+    self.most -= items.len() + 1
+    if self.most < 0 {
+      return Invalid("the answer would be too large (`limit` on the scope)")
+    }
+    for item in items {
+      match item {
+        Listed(_, inside) -> self.add(inside)?
+        SetOf(_, inside) -> self.add(inside)?
+        Tuple(inside) -> self.add(inside)?
+        Unknown(kind) -> match kind {
+          TextType, NumberType, BoolType, ObjectType(_), MapType(_) -> self.items.push(item)
+          _ -> self.known = false
+        }
+        _ -> self.items.push(item)
+      }
+    }
+  }
+}
+
+// Each value once, where it came first.
+fn distinct_of(a: Asked) -> Value! {
+  let items = a.list(0)
+
+  // By their order, so that a long list is done in a moment.
+  var places: List[Int] = []
+  for i in 0..items.len() {
+    places.push(i)
+  }
+  places.sort_with(fn(x, y) {
+    let turn = order(items[x], items[y])
+    turn < 0 or turn == 0 and x < y
+  })
+  var first: List[Int] = []
+  for i in 0..places.len() {
+    if i == 0 or order(items[places[i - 1]], items[places[i]]) != 0 {
+      first.push(places[i])
+    }
+  }
+  first.sort()
+  var out: List[Value] = []
+  for i in first {
+    out.push(items[i])
+  }
+  like(a.values[0], out)
+}
+
+fn reverse(a: Asked) -> Value! {
+  var items = a.list(0)
+  items.reverse()
+  like(a.values[0], items)
+}
+
+fn sort(a: Asked) -> Value! {
+  var texts: List[String] = []
+  let items = a.items(0)
+  for i in 0..items.len() {
+    match items[i].text() {
+      some(s) -> texts.push(s)
+      none -> return wrong(0, "item {i} is null, which has no place in an order")
+    }
+  }
+  texts.sort()
+  var out: List[Value] = []
+  for s in texts {
+    out.push(value.Text(s))
+  }
+  value.Listed(value.TextType, out)
+}
+
+// `range(end)`, `range(start, end)`, `range(start, end, step)`
+fn range(a: Asked) -> Value! {
+  if a.len() < 1 or a.len() > 3 {
+    return Invalid("it takes an end, a start and an end, or a start, an end and a step")
+  }
+  let from = a.len() == 1 ? "0" : a.digits(0)
+  let to = a.digits(a.len() == 1 ? 0 : 1)
+  let down = numbers.compare(to, from) < 0
+  let step = a.len() == 3 ? a.digits(2) : down ? "-1" : "1"
+  if step == "0" {
+    return wrong(2, "a step of 0 goes nowhere")
+  }
+  if down != step.starts_with("-") and from != to {
+    return wrong(2, "with a step of {step}, {to} is never reached from {from}")
+  }
+
+  var out: List[Value] = []
+  var now = from
+  var size = 0
+  while true {
+    let turn = numbers.compare(now, to)
+    if down ? turn <= 0 : turn >= 0 {
+      break
+    }
+
+    // A number with many digits counts for more.
+    size += 1 + now.len() / 8
+    a.room(size)?
+    out.push(number_of(now))
+    now = numbers.add(now, step) ?? to
+  }
+  value.Listed(value.NumberType, out)
+}
+
+// ================================================================ maps
+
+/*
+  All the attributes of maps and objects, the last one with a name winning. Of maps of one
+  type it makes a map, and else an object.
+*/
+fn merge(a: Asked) -> Value! {
+  var fields = Gathering()
+  var of: Type? = none
+  var alike = true
+  for i in 0..a.len() {
+    let v = a.values[i]
+    match v {
+      Null(kind) -> match kind {
+        AnyType, MapType(_), ObjectType(_) -> continue
+        _ -> return wrong(i, "a map or an object is required, and this is {kind.described()}")
+      }
+      Mapped(x, _) -> match of {
+        some(y) -> alike = alike and same_type(x, y)
+        none -> of = x
+      }
+      Object(_) -> alike = false
+      _ -> return wrong(i, "a map or an object is required, and this is {v.kind().described()}")
+    }
+    a.room(fields.len() + v.len())?
+    let names = v.keys()
+    let items = v.items()
+    for k in 0..names.len() {
+      fields.add(names[k], items[k])
+    }
+  }
+  let made = fields.done().fields
+  match of {
+    some(x) -> alike ? value.Mapped(x, made) : value.Object(made)
+    none -> value.Object(made)
+  }
+}
+
+fn zip_map(a: Asked) -> Value! {
+  let names = a.items(0)
+  let items = a.list(1)
+  if names.len() != items.len() {
+    return wrong(1, "there are {names.len()} keys and {items.len()} values: they must be as many")
+  }
+  var out = Gathering()
+  for i in 0..names.len() {
+    match names[i].text() {
+      some(name) -> out.add(name, items[i])
+      none -> return wrong(0, "key {i} is null")
+    }
+  }
+  let fields = out.done().fields
+  match a.values[1] {
+    Listed(of, _) -> value.Mapped(of, fields)
+    SetOf(of, _) -> value.Mapped(of, fields)
+    _ -> value.Object(fields)
+  }
+}
+
+// `\{a = ["1", "2"]}` as `\{"1" = ["a"], "2" = ["a"]}`
+fn transpose(a: Asked) -> Value! {
+  let names = a.values[0].keys()
+  let lists = a.values[0].items()
+  var out = Gathering()
+  for i in 0..names.len() {
+    for item in lists[i].items() {
+      match item.text() {
+        some(s) -> out.add(s, value.Text(names[i]))
+        none -> return wrong(0, "the list `{names[i]}` has null in it")
+      }
+    }
+  }
+  let grouped = out.grouped()
+  var fields = Fields(grouped.names)
+  for v in grouped.values {
+    fields.values.push(value.Listed(value.TextType, v.items()))
+  }
+  value.Mapped(value.ListType(value.TextType), fields)
+}
+
+// ================================================================ sets
+
+private type Sets {
+  of: Type
+  sets: List[List[Value]]
+}
+
+// The arguments as sets of one type.
+private fn same_sets(a: Asked) -> Sets! {
+  if a.len() == 0 {
+    return Invalid("it needs a set")
+  }
+  var types: List[Type] = []
+  for v in a.values {
+    match v {
+      SetOf(of, items) -> {
+        // An empty set has no type of its own.
+        if items.len() > 0 or not of.is_any() {
+          types.push(of)
+        }
+      }
+      _ -> {}
+    }
+  }
+  let to = types.len() == 0 ? value.AnyType : match unify(types) {
+    some(t) -> t
+    none -> return Invalid("all the sets must have items of one type")
+  }
+  var sets: List[List[Value]] = []
+  for v in a.values {
+    sets.push(converted(v, value.SetType(to))?.items())
+  }
+  Sets(to, sets)
+}
+
+enum Joining {
+  Union
+  Intersection
+  Difference
+  Either
+}
+
+// What two or more sets have together: they're sorted, so one walk does it.
+fn sets_joined(a: Asked, how: Joining) -> Value! {
+  let all = same_sets(a)
+  var out = all.sets[0]
+  for i in 1..all.sets.len() {
+    out = two_sets(out, all.sets[i], how)
+  }
+  value.SetOf(all.of, out)
+}
+
+private fn two_sets(a: List[Value], b: List[Value], how: Joining) -> List[Value] {
+  var out: List[Value] = []
+  var i = 0
+  var k = 0
+  while i < a.len() or k < b.len() {
+    let turn = i >= a.len() ? 1 : k >= b.len() ? -1 : order(a[i], b[k])
+    if turn < 0 {
+      if how != Intersection {
+        out.push(a[i])
+      }
+      i++
+    } else if turn > 0 {
+      if how == Union or how == Either {
+        out.push(b[k])
+      }
+      k++
+    } else {
+      if how == Union or how == Intersection {
+        out.push(a[i])
+      }
+      i++
+      k++
+    }
+  }
+  out
+}
+
+/*
+  Each item of the first list with each one of the second, and so on:
+  `setproduct(["a", "b"], [1, 2])` has four pairs.
+*/
+fn set_product(a: Asked) -> Value! {
+  if a.len() < 2 {
+    return Invalid("it needs two lists or more")
+  }
+  var count = 1
+  var sets = false
+  var lists: List[List[Value]] = []
+  var types: List[Type] = []
+  for i in 0..a.len() {
+    let items = a.list(i)
+    count *= items.len()
+    a.room(count * a.len())?
+    let as_list = converted(a.values[i], value.ListType(value.AnyType)) catch _ {
+      return wrong(i, "all items of this list must be of one type")
+    }
+    match as_list {
+      Listed(of, same) -> {
+        types.push(of)
+        lists.push(same)
+      }
+      _ -> {}
+    }
+    sets = sets or is_set(a.values[i])
+  }
+
+  var out: List[Value] = []
+  for turn in 0..count {
+    var row: List[Value] = []
+    var rest = turn
+    var size = count
+    for items in lists {
+      size = size / items.len()
+      row.push(items[rest / size])
+      rest = rest % size
+    }
+    out.push(value.Tuple(row))
+  }
+  let of = value.TupleType(types)
+  sets ? value.SetOf(of, distinct(out)) : value.Listed(of, out)
+}

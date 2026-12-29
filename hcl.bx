@@ -1,0 +1,297 @@
+/*
+  hcl: reads, works out, changes and writes HCL, the format of Terraform, Packer and Nomad
+  files, for BinX.
+
+    import hcl
+
+    type Cafe {
+      name: String
+      seats: Int = 20
+    }
+
+    type Settings {
+      city: String
+      cafe: List[Cafe] = []
+    }
+
+    let s: Settings = hcl.decode(text)                   // your own types
+
+    let file = hcl.parse(text)                           // or part by part
+    let scope = hcl.scope().standard().set("taxes", 1.14975)
+    file.attribute("total")
+
+    let doc = hcl.open(text)                             // keeps comments and layout
+      .set("cafe.plateau.seats", 24)
+    print(doc.text())
+
+  The package needs no permission: the program reads and writes the files itself.
+
+  This file is the door. Reading a text is in syntax/, values and their types in values/ and
+  types/, working out an expression in evaluating/, the functions of files in functions/,
+  what a file has in reading/, filling types in decoding/, and writing in writing/.
+*/
+
+import functions.{encoding}
+import json
+import syntax.json_text.{JsonReader, json_value}
+import syntax.parser.{Limits}
+import syntax.source.{Fault, Source, failure, picture_of}
+import values.convert.{converted}
+import writing.{json_file}
+
+export decoding.fill.{Filling}
+export decoding.shape.{Many, Shape}
+export evaluating.scope.{Scope}
+export functions.builtin.{Builtin}
+export functions.own.{Function, Given, Param, Signature}
+export reading.body.{Attribute, Block, Body, Content}
+export reading.expression.{Call, Expression, ExpressionKind, Pair, Path, Span, Step}
+export reading.functions.{Written}
+export reading.schema.{AttributeRule, BlockRule, Schema}
+export syntax.tree.{Operator}
+export values.value.{Field, Fields, Type, Value}
+export writing.document.{Document, Part}
+export writing.layout.{Layout}
+export writing.write.{AsBlocks, Writing}
+
+// ================================================================ settings
+
+enum Syntax {
+  // HCL's own.
+  Native = "hcl"
+
+  // JSON, as in `.tf.json` files.
+  Json = "json"
+}
+
+// How a text is read.
+type Reading {
+  // The name of the file, for messages.
+  file: String = ""
+  syntax: Syntax = "hcl"
+
+  // How many bytes a text may have.
+  size: Int = 67_108_864
+
+  // How deep blocks, lists, brackets and calls may stand in each other.
+  depth: Int = 200
+
+  // How many mistakes to look for before giving up.
+  faults: Int = 100
+}
+
+// ================================================================ reading
+
+/*
+  Reads a file: its attributes and blocks. A failure is `Invalid` and has all the mistakes,
+  one on each line, with `line`, `column` and `problem` in its fields.
+*/
+fn parse(text: String) -> Body! {
+  parse_with(text, Reading())
+}
+
+fn parse_with(text: String, how: Reading) -> Body! {
+  let from = Source(how.file, text)
+  if text.len() > how.size {
+    return failure(from, Fault(0, "this text has {text.len()} bytes, more than {how.size} (the setting `size`)"))
+  }
+  if how.syntax == "json" {
+    var reader = JsonReader(text, how.depth)
+    let node = reader.whole() catch e {
+      return failure(from, parser.fault_of(e))
+    }
+    return body.json_body(from, node)
+  }
+
+  body.native_body(from, document.read(from, limits_of(how))?)
+}
+
+// Whether a text is HCL.
+fn valid(text: String) -> Bool {
+  match parse(text) {
+    ok(_) -> true
+    err(_) -> false
+  }
+}
+
+/*
+  A failure with the lines it's about, to show to a person:
+
+    line 3, column 10: there's no variable `cit` here: did you mean `city`?
+      |
+    3 |   name = cit
+      |          ^
+*/
+fn explain(text: String, e: Error) -> String {
+  picture_of(text, e)
+}
+
+// Reads one expression: `max(seats, 20) + 1`.
+fn parse_expression(text: String) -> Expression! {
+  let how = Reading()
+  expression.read_expression(Source("", text), Limits(how.size, how.depth, 1))
+}
+
+// Reads a text as a template, without quotes around it: `Hello $\{name}`.
+fn parse_template(text: String) -> Expression! {
+  let how = Reading()
+  expression.read_template(Source("", text), Limits(how.size, how.depth, 1))
+}
+
+// ================================================================ writing
+
+// The text in the layout of `terraform fmt`.
+fn format(text: String) -> String! {
+  format_with(text, Layout())
+}
+
+fn format_with(text: String, how: Layout) -> String! {
+  layout.laid_out(text, document.read(Source("", text), limits_of(Reading()))?, how)
+}
+
+private fn limits_of(how: Reading) -> Limits {
+  Limits(how.size, how.depth, how.faults)
+}
+
+/*
+  A file to change, with its comments and its layout:
+
+    hcl.open(text).set("cafe.plateau.seats", 24).text()
+
+  `hcl.open("")` starts a new one.
+*/
+fn open(text: String) -> Document! {
+  open_with(text, Reading())
+}
+
+fn open_with(text: String, how: Reading) -> Document! {
+  if how.syntax == "json" {
+    return Invalid("a JSON file can't be changed with `open`: it's for HCL's own syntax")
+  }
+  document.opened(Source(how.file, text), limits_of(how))
+}
+
+// One of your types, or a Map, as a file.
+fn encode(given: Json) -> String! {
+  encode_with(given, Writing())
+}
+
+fn encode_with(given: Json, how: Writing) -> String! {
+  write.encoded(given, how)
+}
+
+/*
+  A file in the JSON that Terraform and others read too, as in `main.tf.json`. What needs
+  variables or functions becomes a text with `$\{}`. Comments are lost: JSON has none.
+*/
+fn to_json(text: String) -> String! {
+  let from = Source("", text)
+  json_file.json_file(from, document.read(from, limits_of(Reading()))?)
+}
+
+// One value as HCL: `["Laval", 5]`.
+fn write_value(given: Json) -> String {
+  write.written(write.node_of_json(given) catch tree.Items(0, []), Writing(), 0, write.Before)
+}
+
+// ================================================================ your own types
+
+/*
+  Fills one of your types with a file:
+
+    let s: Settings = hcl.decode(text)
+
+  An attribute fills the field with its name, a block fills a field with fields of its own,
+  blocks of one kind fill a List or a Map by their label.
+*/
+fn decode[T](text: String) -> T! {
+  decode_body(parse(text)?, Scope())
+}
+
+// The same with variables and functions.
+fn decode_with[T](text: String, scope: Scope) -> T! {
+  decode_body(parse(text)?, scope)
+}
+
+// Fills one of your types with a body: a file read with other settings, or a block.
+fn decode_body[T](body: Body, scope: Scope) -> T! {
+  fill.fill(body, scope, Filling())
+}
+
+fn decode_body_with[T](body: Body, scope: Scope, how: Filling) -> T! {
+  fill.fill(body, scope, how)
+}
+
+// ================================================================ one expression
+
+// Works out one expression.
+fn evaluate(text: String, scope: Scope) -> Value! {
+  parse_expression(text)?.evaluate(scope)
+}
+
+// Fills in a template.
+fn render(template: String, scope: Scope) -> String! {
+  let v = parse_template(template)?.evaluate(scope)
+  let made = converted(v, value.TextType)
+  made.text() ?? ""
+}
+
+// What a file may use: nothing yet.
+fn scope() -> Scope {
+  Scope()
+}
+
+// What a body has, for `content`: `hcl.schema().required("city").block("cafe", ["name"])`.
+fn schema() -> Schema {
+  Schema()
+}
+
+// What a body looks like, to read it into one value: see `Shape`.
+fn shape() -> Shape {
+  Shape()
+}
+
+/*
+  A function of your own, for a scope:
+
+    hcl.function("shout", fn(given) => hcl.value_of(given.text(0).upper() + "!"))
+      .takes("text", hcl.STRING)
+      .gives(hcl.STRING)
+*/
+fn function(name: String, run: fn(Given) -> Value!) -> Function {
+  Function(name, run)
+}
+
+/*
+  The functions that a file writes itself, in blocks of this kind, and the rest of it:
+
+    let written = hcl.written_functions(file, "function")
+    let scope = hcl.scope().functions(written.functions)
+*/
+fn written_functions(body: Body, kind: String) -> Written! {
+  functions.written_functions(body, kind)
+}
+
+// ================================================================ types and values
+
+// A value as JSON.
+fn json_of(v: Value) -> String {
+  encoding.to_json(v)
+}
+
+// A value as one of your types: `let cafe: Cafe = hcl.decode_value(v)`.
+fn decode_value[T](v: Value) -> T! {
+  json.decode(encoding.to_json(v))
+}
+
+// A text, a number, a list, a Map or one of your types as a Value.
+fn value_of(given: Json) -> Value {
+  json_value(given, 1000) catch value.NOTHING
+}
+
+// The types, for a shape, a function or an unknown variable. Others are made of them:
+// `hcl.ListType(hcl.STRING)`, `hcl.MapType(hcl.NUMBER)`.
+let ANY = value.AnyType
+let STRING = value.TextType
+let NUMBER = value.NumberType
+let BOOL = value.BoolType

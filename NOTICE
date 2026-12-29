@@ -1,0 +1,13 @@
+hcl, a BinX package
+Copyright 2026 Israel Pereira and the BinX contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+HCL is a language of HashiCorp. This package was written from its public
+specification and from what HashiCorp's library answers. It holds no code and no
+test files of that library. The benchmarks and the comparison in bench/ and
+interop/ download these at build time, and none of them is in this repository:
+
+  github.com/hashicorp/hcl/v2    MPL-2.0
+  github.com/zclconf/go-cty      MIT
+  hcl-rs, hcl-edit               MIT or Apache-2.0

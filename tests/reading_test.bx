@@ -1,0 +1,521 @@
+// What a file has: bodies, attributes, blocks, expressions, places and mistakes.
+
+import hcl
+
+let FILE = """
+city = "Montreal"
+taxes = price * 1.14975
+
+cafe "plateau" \{
+  seats = 24
+
+  address "home" "old" \{
+    street = "rue Rachel"
+  }
+}
+
+cafe "laval" \{}
+
+rule \{}
+"""
+
+let AS_JSON = """
+\{
+  "//": "The cafes of the city",
+  "city": "Montreal",
+  "taxes": "$\{price * 1.14975}",
+  "cafe": \{
+    "plateau": \{"seats": 24, "address": \{"home": \{"old": \{"street": "rue Rachel"}}}},
+    "laval": [\{}]
+  },
+  "rule": [\{}, \{"port": 80}],
+  "none": null
+}
+"""
+
+fn message[T](got: T!) -> String {
+  match got {
+    ok(_) -> "no failure"
+    err(e) -> e.message
+  }
+}
+
+fn json(text: String) -> hcl.Body! {
+  hcl.parse_with(text, hcl.Reading(syntax: "json"))
+}
+
+fn names(all: List[hcl.Attribute]) -> List[String] {
+  var out: List[String] = []
+  for a in all {
+    out.push(a.name)
+  }
+  out
+}
+
+fn kinds(all: List[hcl.Block]) -> List[String] {
+  var out: List[String] = []
+  for b in all {
+    var words = [b.kind]
+    words.append(b.labels)
+    out.push(words.join(" "))
+  }
+  out
+}
+
+fn asked(text: String, as_json: Bool, schema: hcl.Schema) -> hcl.Content! {
+  hcl.parse_with(text, hcl.Reading(syntax: as_json ? "json" : "hcl"))?.content(schema)
+}
+
+fn expanded(text: String, scope: hcl.Scope, schema: hcl.Schema) -> hcl.Content! {
+  hcl.parse(text)?.expand(scope).content(schema)
+}
+
+// ================================================================ bodies
+
+fn test_everything_in_a_file() -> ! {
+  let file = hcl.parse(FILE)
+  assert_eq(names(file.attributes()), ["city", "taxes"])
+  assert_eq(kinds(file.blocks()), ["cafe plateau", "cafe laval", "rule"])
+  assert_eq(kinds(file.blocks_of("cafe", 1)), ["cafe plateau", "cafe laval"])
+  assert(not file.is_json())
+  assert(not file.is_empty())
+  assert(hcl.parse("")?.is_empty())
+  assert(hcl.valid(FILE))
+  assert(not hcl.valid("a = "))
+
+  match file.attribute("city") {
+    some(a) -> {
+      assert_eq(a.value.value()?.text(), "Montreal")
+      assert_eq(a.span().text(), "line 1, column 1")
+    }
+    none -> assert(false)
+  }
+  match file.attribute("nosuch") {
+    some(_) -> assert(false)
+    none -> {}
+  }
+  assert_eq(message(file.only_attributes()), "line 4, column 1: a block `cafe` has no place here: only attributes do, like `cafe = ...`\nline 12, column 1: a block `cafe` has no place here: only attributes do, like `cafe = ...`\nline 14, column 1: a block `rule` has no place here: only attributes do, like `rule = ...`")
+  assert_eq(message(file.blocks_of("cafe", 0)), "line 4, column 6: a block `cafe` has no label: remove this one\nline 12, column 6: a block `cafe` has no label: remove this one")
+  assert_eq(message(file.blocks_of("cafe", 2)), "line 4, column 1: a block `cafe` needs its label 2: `cafe \"...\" \"...\" \{`\nline 12, column 1: a block `cafe` needs its label 2: `cafe \"...\" \"...\" \{`")
+  assert_eq(file.refuse("something is wrong").message, "line 1, column 1: something is wrong")
+  assert_eq(hcl.Body().refuse("something is wrong").message, "something is wrong")
+}
+
+fn test_a_block() -> ! {
+  let cafe = hcl.parse_with(FILE, hcl.Reading(file: "cafes.hcl"))?.blocks()?[0]
+  assert_eq(cafe.label(0), "plateau")
+  assert_eq(cafe.label(1), "")
+  assert_eq(cafe.span().text(), "cafes.hcl, line 4, column 1")
+  assert_eq(cafe.label_span(0).text(), "cafes.hcl, line 4, column 6")
+  assert_eq(cafe.label_span(0).end_column, 15)
+  assert_eq(cafe.label_span(5).column, 1)
+  assert_eq(cafe.refuse("it's closed").message, "cafes.hcl, line 4, column 1: it's closed")
+  let address = cafe.body.blocks()?[0]
+  assert_eq(kinds([address]), ["address home old"])
+}
+
+fn test_a_schema() -> ! {
+  let schema = hcl.schema().required("city").optional("taxes").block("cafe", ["name"]).block("rule", [])
+  let found = hcl.parse(FILE)?.content(schema)
+  assert_eq(names(found.attributes), ["city", "taxes"])
+  assert_eq(kinds(found.blocks_of("cafe")), ["cafe plateau", "cafe laval"])
+  assert_eq(kinds(found.blocks_of("nosuch")), [])
+  match found.attribute("city") {
+    some(a) -> assert_eq(a.name, "city")
+    none -> assert(false)
+  }
+  match found.attribute("nosuch") {
+    some(_) -> assert(false)
+    none -> {}
+  }
+
+  let some_of_it = hcl.parse(FILE)?.partial(hcl.schema().optional("city").block("cafe", ["name"]))
+  assert_eq(names(some_of_it.rest.attributes()), ["taxes"])
+  assert_eq(kinds(some_of_it.rest.blocks()), ["rule"])
+  assert_eq(message(some_of_it.rest.only_attributes()), "line 14, column 1: a block `rule` has no place here: only attributes do, like `rule = ...`")
+  assert_eq(message(some_of_it.rest.content(hcl.schema())), "line 2, column 1: there's no attribute `taxes` here\nline 14, column 1: there's no block `rule` here")
+}
+
+fn test_what_a_schema_refuses() -> ! {
+  let schema = hcl.schema().required("city").optional("seats").block("cafe", ["name"]).block("host", ["kind", "name"])
+  let said = fn(text: String) => message(asked(text, false, schema))
+  assert_eq(said("seats = 5\n"), "line 1, column 1: the attribute `city` is required, and it isn't here")
+  assert_eq(said("city = 5\nseat = 5\n"), "line 2, column 1: there's no attribute `seat` here: did you mean `seats`?")
+  assert_eq(said("city = 5\nzzzzz = 5\n"), "line 2, column 1: there's no attribute `zzzzz` here: there is city, seats")
+  assert_eq(said("city = 5\ncafe = 5\n"), "line 2, column 1: `cafe` is a block here: write `cafe \{ ... }`, without `=`")
+  assert_eq(said("city \{\n}\ncity = 1\n"), "line 1, column 1: `city` is an attribute here: write `city = ...`")
+  assert_eq(said("city = 5\ncaf \"x\" \{\n}\n"), "line 2, column 1: there's no block `caf` here: did you mean `cafe`?")
+  assert_eq(said("city = 5\ncafe \{\n}\n"), "line 2, column 1: a block `cafe` needs its name: `cafe \"...\" \{`")
+  assert_eq(said("city = 5\ncafe \"a\" \"b\" \{\n}\n"), "line 2, column 10: a block `cafe` has only one label, its name: remove this one")
+  assert_eq(said("city = 5\nhost a b c \{\n}\n"), "line 2, column 10: a block `host` has only 2 labels: remove this one")
+}
+
+// ================================================================ JSON
+
+fn test_a_json_file() -> ! {
+  let file = json(AS_JSON)
+  let schema = hcl.schema().required("city").optional("taxes").block("cafe", ["name"]).block("rule", []).block("none", [])
+  let found = file.content(schema)
+  assert(file.is_json())
+  assert(not file.is_empty())
+  assert(json("\{}")?.is_empty())
+  assert(json("[\{}, \{}]")?.is_empty())
+  assert_eq(kinds(found.blocks), ["cafe plateau", "cafe laval", "rule", "rule"])
+  assert_eq(found.blocks[0].span().text(), "line 5, column 3")
+  assert_eq(found.blocks[0].label_span(0).text(), "line 6, column 5")
+  let address = found.blocks[0].body.blocks_of("address", 2)
+  assert_eq(kinds(address), ["address home old"])
+  match address[0].body.attribute("street") {
+    some(a) -> assert_eq(a.value.value()?.text(), "rue Rachel")
+    none -> assert(false)
+  }
+  match file.attribute("taxes") {
+    some(a) -> {
+      assert_eq(a.value.evaluate(hcl.scope().set("price", 100))?.float(), 114.975)
+      assert_eq(a.value.value()?.text(), "$\{price * 1.14975}")
+      assert_eq(a.value.functions(), [])
+      assert_eq(a.value.variables()[0].text(), "price")
+      assert_eq(a.value.variables()[0].span().text(), "line 4, column 12")
+    }
+    none -> assert(false)
+  }
+  assert_eq(names(file.attributes()), ["city", "taxes", "cafe", "rule", "none"])
+  assert_eq(names(file.partial(schema)?.rest.attributes()), [])
+  assert_eq(message(file.blocks()), "line 1, column 1: a JSON file doesn't say which names are blocks: ask with `content` and a schema")
+}
+
+fn test_what_a_json_file_refuses() -> ! {
+  let schema = hcl.schema().optional("city").block("cafe", ["name"])
+  let said = fn(text: String) => message(asked(text, true, schema))
+  assert_eq(said("\{\"cty\": 1}"), "line 1, column 2: there's no `cty` here: did you mean `city`?")
+  assert_eq(said("\{\"zzzzz\": 1}"), "line 1, column 2: there's no `zzzzz` here: there is city, cafe")
+  assert_eq(said("\{\"cafe\": 1}"), "line 1, column 10: here goes an object, whose names are the name of each block `cafe`")
+  assert_eq(said("\{\"cafe\": \{\"a\": 1}}"), "line 1, column 16: here goes an object between `\{` and `}`, for a block `cafe`")
+  assert_eq(said("\{\"cafe\": \{\"a\": [1]}}"), "line 1, column 17: here goes an object between `\{` and `}`, for a block `cafe`")
+  assert_eq(message(json("1")), "line 1, column 1: here goes an object between `\{` and `}`, or a list of them")
+  assert_eq(message(json("[1]")), "line 1, column 2: here goes an object between `\{` and `}`")
+}
+
+fn test_two_files_as_one() -> ! {
+  let a = hcl.parse_with("city = \"Laval\"\nseats = 1\n", hcl.Reading(file: "a.hcl"))
+  let b = hcl.parse_with("cafe \"x\" \{\n}\n", hcl.Reading(file: "b.hcl"))
+  let c = hcl.parse_with("\{\"city\": \"Quebec\"}", hcl.Reading(file: "c.json", syntax: "json"))
+  let both = a.merged(b)
+  assert_eq(names(both.attributes()), ["city", "seats"])
+  assert_eq(kinds(both.blocks()), ["cafe x"])
+  assert_eq(message(both.merged(c).attributes()), "c.json, line 1, column 2: `city` is set already: remove one of the two")
+  assert(both.merged(c).is_json())
+}
+
+// ================================================================ places
+
+fn test_what_is_at_a_place() -> ! {
+  let file = hcl.parse(FILE)
+  assert_eq(kinds(file.blocks_at(8, 7)), ["cafe plateau", "address home old"])
+  assert_eq(kinds(file.blocks_at(5, 1)), ["cafe plateau"])
+  assert_eq(kinds(file.blocks_at(2, 1)), [])
+  assert_eq(kinds(file.blocks_at(100, 1)), [])
+  let name = fn(line: Int, column: Int) {
+    match file.attribute_at(line, column) {
+      some(a) -> a.name
+      none -> ""
+    }
+  }
+  assert_eq(name(8, 7), "street")
+  assert_eq(name(5, 4), "seats")
+  assert_eq(name(5, 1), "")
+  assert_eq(name(1, 12), "city")
+  assert_eq(name(3, 1), "")
+  let other = json(AS_JSON)
+  assert_eq(kinds(other.blocks_at(2, 1)), [])
+  match other.attribute_at(2, 1) {
+    some(_) -> assert(false)
+    none -> {}
+  }
+}
+
+// ================================================================ dynamic blocks
+
+let DYNAMIC = """
+dynamic "cafe" \{
+  for_each = cafes
+  iterator = c
+  labels   = [c.key]
+
+  content \{
+    city = c.value.city
+    dynamic "table" \{
+      for_each = c.value.tables
+      content \{
+        seats = table.value
+        of    = c.key
+      }
+    }
+  }
+}
+
+cafe "verdun" \{
+  city = "Montreal"
+}
+"""
+
+type Table {
+  seats: Int
+  of: String
+}
+
+type Cafe {
+  name: String
+  city: String
+  table: List[Table] = []
+}
+
+type City {
+  cafe: List[Cafe]
+}
+
+fn cafes() -> hcl.Scope! {
+  hcl.scope().value("cafes", hcl.evaluate("\{plateau = \{city = \"Montreal\", tables = [2, 4]}, centre = \{city = \"Laval\", tables = []}}", hcl.scope()))
+}
+
+fn test_dynamic_blocks() -> ! {
+  let file = hcl.parse(DYNAMIC)?.expand(cafes())
+  let city: City = hcl.decode_body(file, hcl.scope())
+  assert_eq(city.cafe, [Cafe("centre", "Laval"), Cafe("plateau", "Montreal", [Table(2, "plateau"), Table(4, "plateau")]), Cafe("verdun", "Montreal")])
+  assert_eq(kinds(file.content(hcl.schema().block("cafe", ["name"]))?.blocks), ["cafe centre", "cafe plateau", "cafe verdun"])
+
+  // One that nobody asked for makes nothing.
+  assert_eq(kinds(file.partial(hcl.schema().block("bar", []))?.blocks), [])
+
+  // The same in a JSON file.
+  let other = json("\{\"dynamic\": \{\"rule\": \{\"for_each\": [80, 443], \"content\": \{\"port\": \"$\{rule.value}\"}}}}")?.expand(hcl.scope())
+  let rules = other.content(hcl.schema().block("rule", []))?.blocks
+  assert_eq(rules.len(), 2)
+  match rules[1].body.attribute("port") {
+    some(a) -> assert_eq(a.value.evaluate(hcl.scope())?.int(), 443)
+    none -> assert(false)
+  }
+
+  // A set gives its items as keys too.
+  let set = hcl.parse("dynamic \"rule\" \{\n for_each = toset([\"a\"])\n content \{\n  port = rule.key\n }\n}\n")?.expand(hcl.scope().standard()).blocks()
+  match set[0].body.attribute("port") {
+    some(a) -> assert_eq(a.value.evaluate(hcl.scope())?.text(), "a")
+    none -> assert(false)
+  }
+}
+
+fn test_dynamic_blocks_with_mistakes() -> ! {
+  let scope = hcl.scope().unknown("later", hcl.ListType(hcl.STRING))
+  let schema = hcl.schema().block("cafe", ["name"]).block("rule", [])
+  let said = fn(text: String) => message(expanded(text, scope, schema))
+  let rest = "content \{\n }\n}\n"
+  assert_eq(said("dynamic \{\n}\n"), "line 1, column 1: a `dynamic` block has one label: the kind of the blocks it makes")
+  assert_eq(said("dynamic \"rule\" \{\n for_each = []\n}\n"), "line 1, column 1: a `dynamic` block needs one block `content`, with what goes into each block")
+  assert_eq(said("dynamic \"rule\" \{\n {rest}"), "line 1, column 1: the attribute `for_each` is required, and it isn't here")
+  assert_eq(said("dynamic \"rule\" \{\n for_each = null\n {rest}"), "line 2, column 13: `for_each` can't be null: `[]` makes no blocks")
+  assert_eq(said("dynamic \"rule\" \{\n for_each = 5\n {rest}"), "line 2, column 13: `for_each` takes a list, a set, a map or an object")
+  assert_eq(said("dynamic \"rule\" \{\n for_each = later\n {rest}"), "line 2, column 13: how many blocks this makes isn't known yet")
+  assert_eq(said("dynamic \"cafe\" \{\n for_each = [1]\n {rest}"), "line 1, column 1: a block `cafe` has 1 label, and `labels` gives 0")
+  assert_eq(said("dynamic \"rule\" \{\n for_each = [1]\n labels = [\"a\"]\n {rest}"), "line 1, column 1: a block `rule` has 0 labels, and `labels` gives 1")
+  assert_eq(said("dynamic \"cafe\" \{\n for_each = [1]\n labels = [[]]\n {rest}"), "line 3, column 12: a label is a string")
+  let other = json("\{\"dynamic\": \{\"rule\": \{\"for_each\": 5, \"content\": \{}}}}")?.expand(scope)
+  assert_eq(message(other.content(schema)), "line 1, column 35: `for_each` takes a list, a set, a map or an object")
+  assert_eq(message(json("\{\"dynamic\": 5}")?.expand(scope).content(schema)), "line 1, column 13: here goes an object, whose names are the kind of each block `dynamic`")
+}
+
+// ================================================================ expressions
+
+fn test_what_an_expression_is() -> ! {
+  for pair in [
+    ["5", "literal"],
+    ["\"a\"", "literal"],
+    ["\"a$\{b}\"", "template"],
+    ["\"$\{b}\"", "template"],
+    ["a", "variable"],
+    ["a.b", "attribute"],
+    ["a[b]", "index"],
+    ["a[*].b", "splat"],
+    ["[1]", "list"],
+    ["\{a = 1}", "object"],
+    ["[for x in a : x]", "for_list"],
+    ["\{for x in a : x => x}", "for_object"],
+    ["a ? b : c", "choice"],
+    ["a + b", "calculation"],
+    ["!a", "not"],
+    ["-a", "negative"],
+    ["f(a)", "call"],
+    ["(a)", "parens"],
+  ] {
+    let e = hcl.parse_expression(pair[0])
+    assert_eq("{pair[0]} {e.kind()}", "{pair[0]} {pair[1]}")
+    assert_eq(e.text(), pair[0])
+  }
+  assert_eq(hcl.parse_template("a $\{b}")?.kind(), hcl.TemplateKind)
+  let file = json("\{\"a\": \"$\{b}\", \"c\": \"d\", \"e\": \"%\{ if a }b%\{ endif }\"}")?.attributes()
+  assert_eq(file[0].value.kind(), hcl.TemplateKind)
+  assert_eq(file[1].value.kind(), hcl.LiteralKind)
+  assert_eq(file[2].value.kind(), hcl.TemplateKind)
+}
+
+fn parts(text: String) -> List[String]! {
+  var out: List[String] = []
+  for e in hcl.parse_expression(text)?.parts() {
+    out.push(e.text())
+  }
+  out
+}
+
+fn test_the_parts_of_an_expression() -> ! {
+  assert_eq(parts("a + b * c"), ["a", "b * c"])
+  assert_eq(parts("a ? b : c"), ["a", "b", "c"])
+  assert_eq(parts("f(a, b...)"), ["a", "b"])
+  assert_eq(parts("[a, b]"), ["a", "b"])
+  assert_eq(parts("\{(a) = b, c = d}"), ["(a)", "b", "c", "d"])
+  assert_eq(parts("[for x in a : b if c]"), ["a", "b", "c"])
+  assert_eq(parts("\{for x in a : b => c if d}"), ["a", "b", "c", "d"])
+  assert_eq(parts("a[b]"), ["a", "b"])
+  assert_eq(parts("a.b"), ["a"])
+  assert_eq(parts("!a"), ["a"])
+  assert_eq(parts("-a"), ["a"])
+  assert_eq(parts("(a)"), ["a"])
+  assert_eq(parts("5"), [])
+  match hcl.parse_expression("a >= b")?.operator() {
+    some(how) -> assert_eq(how, hcl.MoreOrEqual)
+    none -> assert(false)
+  }
+  match hcl.parse_expression("a")?.operator() {
+    some(_) -> assert(false)
+    none -> {}
+  }
+}
+
+fn uses(text: String) -> List[String]! {
+  var out: List[String] = []
+  for path in hcl.parse_expression(text)?.variables() {
+    out.push(path.text())
+  }
+  out
+}
+
+fn test_what_an_expression_uses() -> ! {
+  assert_eq(uses("var.a + b[0].c + d[\"e f\"] + g[h] + 5"), ["var.a", "b[0].c", "d[\"e f\"]", "g", "h"])
+  assert_eq(uses("[for x in list : x + y]"), ["list", "y"])
+  assert_eq(uses("\"$\{a}%\{ if b }$\{c}%\{ endif }%\{ for x in d }$\{x}%\{ endfor }\""), ["a", "b", "c", "d"])
+  assert_eq(uses("a[*].b[c]"), ["a", "c"])
+  assert_eq(uses("a[\"x\\\"\\n\"]"), ["a[\"x\\\"\\n\"]"])
+  assert_eq(hcl.parse_expression("f(g(1), f(2), ns::h())")?.functions(), ["f", "g", "ns::h"])
+  let file = json("\{\"a\": \"$\{b.c} $\{f(d)}\", \"$\{e}\": \"plain\", \"bad\": \"$\{\", \"o\": \{\"$\{k}\": [\"$\{v}\"]}}")?.attributes()
+  assert_eq(file[0].value.functions(), ["f"])
+  assert_eq(file[0].value.variables().len(), 2)
+  assert_eq(file[1].value.variables().len(), 0)
+  assert_eq(file[2].value.variables().len(), 0)
+  assert_eq(file[3].value.variables().len(), 2)
+
+  // The names of a `dynamic` block aren't variables of the file.
+  let made = hcl.parse(DYNAMIC)?.expand(cafes()).blocks()?[0]
+  match made.body.attribute("city") {
+    some(a) -> assert_eq(a.value.variables().len(), 0)
+    none -> assert(false)
+  }
+}
+
+fn test_an_expression_as_a_name_a_list_or_a_call() -> ! {
+  let e = fn(text: String) => hcl.parse_expression(text)
+  let path = e("aws.web[0].id")?.path()
+  assert_eq(path.root, "aws")
+  assert_eq(path.steps.len(), 3)
+  assert_eq(path.text(), "aws.web[0].id")
+  assert_eq(e("(a.b)")?.path()?.text(), "a.b")
+  assert_eq(message(e("1 + 2")?.path()), "line 1, column 1: here goes a name with steps, like `cafes.mile_end`")
+  assert_eq(e("string")?.keyword(), "string")
+  assert_eq(e("true")?.keyword(), "true")
+  assert_eq(e("false")?.keyword(), "false")
+  assert_eq(e("null")?.keyword(), "null")
+  assert_eq(e("5")?.keyword(), none)
+  assert_eq(e("a.b")?.keyword(), none)
+  assert_eq(e("([a, 1])")?.list()?.len(), 2)
+  assert_eq(message(e("a")?.list()), "line 1, column 1: here goes a list between `[` and `]`")
+  let pairs = e("(\{a = 1, \"b\" = 2, (c) = 3, d.e = 4})")?.pairs()
+  assert_eq(pairs[0].key.keyword(), "a")
+  assert_eq(pairs[1].key.value()?.text(), "b")
+  assert_eq(pairs[2].key.kind(), hcl.ParensKind)
+  assert_eq(pairs[3].key.text(), "d.e")
+  assert_eq(pairs[3].value.text(), "4")
+  assert_eq(message(e("a")?.pairs()), "line 1, column 1: here goes an object between `\{` and `}`")
+  let call = e("max(a, b...)")?.call()
+  assert_eq(call.name, "max")
+  assert_eq(call.given.len(), 2)
+  assert(call.spread)
+  assert_eq(message(e("a")?.call()), "line 1, column 1: here goes a call of a function, like `file(\"cafes.txt\")`")
+
+  // A JSON file has them as texts.
+  let file = json("\{\"path\": \"a.b\", \"bad\": \"a b\", \"call\": \"f(1)\", \"type\": \"list(string)\"}")?.attributes()
+  assert_eq(file[0].value.path()?.text(), "a.b")
+  assert_eq(message(file[1].value.path()), "line 1, column 24: the expression ends here, and `b` follows")
+  assert_eq(file[1].value.keyword(), none)
+  assert_eq(file[2].value.call()?.name, "f")
+  assert_eq(file[3].value.type()?.text(), "list(string)")
+}
+
+fn written_type(text: String) -> String! {
+  hcl.parse_expression(text)?.type()?.text()
+}
+
+fn test_types_as_a_file_writes_them() -> ! {
+  for text in ["any", "string", "number", "bool", "list(string)", "set(any)", "map(list(bool))", "tuple([string, number])", "object(\{a = string, b = optional(number)})"] {
+    assert_eq(written_type(text), text)
+  }
+  assert_eq(written_type("(string)"), "string")
+  assert_eq(written_type("object(\{\"a b\" = string})"), "object(\{a b = string})")
+  for pair in [
+    ["strin", "line 1, column 1: there's no type `strin`: did you mean `string`?"],
+    ["list", "line 1, column 1: `list` needs the type of its items: `list(string)`, or `list(any)`"],
+    ["list()", "line 1, column 1: `list` takes one type: `list(string)`"],
+    ["list(string, string)", "line 1, column 1: `list` takes one type: `list(string)`"],
+    ["object([])", "line 1, column 1: `object` takes its attributes: `object(\{name = string})`"],
+    ["object(string)", "line 1, column 1: `object` takes its attributes: `object(\{name = string})`"],
+    ["object(\{a = optional()})", "line 1, column 13: `optional` takes a type, and what it is when it's missing: `optional(number, 20)`"],
+    ["object(\{a = optional(number, \"x\")})", "line 1, column 30: a number is required"],
+    ["object(\{a = optional(number, var.x)})", "line 1, column 30: there are no variables here, so `var` means nothing: a text goes in quotes"],
+    ["object(\{(a) = string})", "line 1, column 9: here goes the name of an attribute"],
+    ["tuple(string)", "line 1, column 1: `tuple` takes a list of types: `tuple([string, number])`"],
+    ["optional(string)", "line 1, column 1: `optional` goes only around the type of an attribute of an `object`"],
+    ["foo(string)", "line 1, column 1: there's no type `foo`: there is any, string, number, bool, list, set, map, tuple, object"],
+    ["5", "line 1, column 1: here goes a type, like `string` or `list(number)`"],
+    ["object(\{a = string, a = number})", "line 1, column 21: the attribute `a` comes twice"],
+  ] {
+    assert_eq(message(written_type(pair[0])), pair[1])
+  }
+}
+
+// ================================================================ mistakes
+
+fn test_mistakes_are_said_all_at_once() -> ! {
+  let e = match hcl.parse("a = \nb = 1 2\nc = 3\nd e\n") {
+    ok(_) -> error("")
+    err(e) -> e
+  }
+  assert_eq(e.message, "line 1, column 5: here goes a value, not the end of the line\nline 2, column 7: a value ends its line, and here follows `2`\nline 4, column 4: here goes a label in quotes, or the `\{` of the block `d`, not the end of the line")
+  assert_eq(e.fields["count"], "3")
+  assert_eq(e.fields["line"], "1")
+  assert_eq(e.fields["column"], "5")
+  assert_eq(e.fields["problem"], "here goes a value, not the end of the line")
+  assert_eq(e.fields["line_3"], "4")
+}
+
+fn test_a_mistake_with_its_line() {
+  let text = "a = 1\n\tb = cit + 1\nc = \n"
+  let e = match hcl.parse(text) {
+    ok(_) -> error("")
+    err(e) -> e
+  }
+  assert_eq(hcl.explain(text, e), "line 3, column 5: here goes a value, not the end of the line\n  |\n3 | c =\n  |     ^\n")
+  assert_eq(hcl.explain(text, error("something else")), "something else")
+}
+
+fn test_many_mistakes_are_counted() {
+  let said = message(hcl.parse("a = \n".repeat(200)))
+  assert(said.split("\n").len() < 40, said)
+  assert(said.contains(" more"), said)
+  assert_eq(message(hcl.parse_with("a = \n".repeat(200), hcl.Reading(faults: 0))), "line 1, column 5: here goes a value, not the end of the line")
+}

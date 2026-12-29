@@ -1,0 +1,1019 @@
+/*
+  Reads HCL's own syntax: a file, an expression or a template. The template part is in
+  syntax/templates.bx.
+
+  A mistake in a file doesn't end the reading: it goes on after the line, to say them all.
+*/
+
+import syntax.letters.{is_digit, is_name_start, letter_start, name_end}
+import syntax.source.{Fault, span, to_of}
+import syntax.templates
+import syntax.tree.{Attribute, Block, Body, Label, Node, Operator, piece_of}
+import values.value.{NOTHING, Value, read_number}
+
+// How much a text may ask for.
+type Limits {
+  size: Int
+  depth: Int
+  faults: Int
+}
+
+private enum Line {
+  OfAttribute(made: Attribute)
+  OfBlock(made: Block)
+}
+
+type Parser {
+  text: String
+  limits: Limits
+  at: Int = 0
+
+  // Whether a line break is only a space: between ( and ), and in lists.
+  loose: Bool = false
+  depth: Int = 0
+
+  // The names that the `for`s around this place give, the outermost first.
+  names: List[String] = []
+  faults: List[Fault] = []
+
+  // ============================================================== small steps
+
+  // The byte `ahead` places further, or 0 at the end.
+  fn peek(self, ahead: Int) -> Int {
+    let i = self.at + ahead
+    i < self.text.len() ? self.text.byte(i) : 0
+  }
+
+  fn is_done(self) -> Bool {
+    self.at >= self.text.len()
+  }
+
+  // Passes spaces and comments, and line breaks where they mean nothing.
+  var fn space(self) {
+    let n = self.text.len()
+    var i = self.at
+    while i < n {
+      let c = self.text.byte(i)
+      if c == 32 or c == 9 {
+        i++
+      } else if c == 10 {
+        if not self.loose {
+          break
+        }
+        i++
+      } else if c == 13 {
+        if not self.loose or i + 1 >= n or self.text.byte(i + 1) != 10 {
+          break
+        }
+        i += 2
+      } else if c == 35 or c == 47 and i + 1 < n and self.text.byte(i + 1) == 47 {
+        i = line_end(self.text, i)
+      } else if c == 47 and i + 1 < n and self.text.byte(i + 1) == 42 {
+        // One that is never closed stays, and nothing can be read there.
+        let end = comment_end(self.text, i)
+        if end == n and not is_closed(self.text, i) {
+          break
+        }
+        i = end
+      } else {
+        break
+      }
+    }
+    self.at = i
+  }
+
+  // Whether a `/*` starts here, which `space` left because it has no end.
+  fn opens_comment(self) -> Bool {
+    self.peek(0) == 47 and self.peek(1) == 42
+  }
+
+  // Passes one line break, when there is one here.
+  var fn line_break(self) -> Bool {
+    if self.peek(0) == 10 {
+      self.at += 1
+      return true
+    }
+    if self.peek(0) == 13 and self.peek(1) == 10 {
+      self.at += 2
+      return true
+    }
+    false
+  }
+
+  fn is_line_break(self) -> Bool {
+    self.peek(0) == 10 or self.peek(0) == 13 and self.peek(1) == 10
+  }
+
+  // Goes one level deeper. `up` comes back.
+  var fn down(self) -> ! {
+    self.depth += 1
+    if self.depth > self.limits.depth {
+      return refused(self.here(), "this is nested more than {self.limits.depth} levels deep (the setting `depth`)")
+    }
+  }
+
+  var fn up(self) {
+    self.depth -= 1
+  }
+
+  // The piece of text from a place to here.
+  fn since(self, from: Int) -> Int {
+    span(from, self.at)
+  }
+
+  // The letter here, for a message.
+  fn here(self) -> Int {
+    let end = self.at < self.text.len() ? letter_end(self.text, self.at) : self.at
+    span(self.at, end)
+  }
+
+  // What stands here, for a message: "`)`" or "the end of the file".
+  fn found(self) -> String {
+    if self.is_done() {
+      return "the end of the text"
+    }
+    if self.is_line_break() {
+      return "the end of the line"
+    }
+    if self.peek(0) < 32 {
+      return "an invisible letter (number {self.peek(0)})"
+    }
+    if self.opens_comment() {
+      return "a comment that is never closed: `*/` is missing"
+    }
+    let end = name_end(self.text, self.at)
+    let word = end > self.at ? self.text.slice(self.at, letter_start(self.text, end < self.at + 40 ? end : self.at + 40)) : self.text.slice(self.at, letter_end(self.text, self.at))
+    "`{word}`"
+  }
+
+  // ============================================================== a file
+
+  // All the lines of a file, or of a block up to its `}`.
+  var fn body(self, inside: Bool) -> Body {
+    var out = Body()
+    var seen: Map[String, Bool] = {}
+    let depth = self.depth
+    while true {
+      self.loose = true
+      self.space()
+      self.loose = false
+      if self.is_done() or inside and self.peek(0) == 125 {
+        break
+      }
+
+      let start = self.at
+      match self.line() {
+        ok(OfAttribute(a)) -> {
+          // Each name once.
+          if seen.has(a.name) {
+            self.keep(refused(a.at, "`{a.name}` is set already: remove one of the two"))
+          }
+          seen[a.name] = true
+          out.attributes.push(a)
+        }
+        ok(OfBlock(b)) -> out.blocks.push(b)
+        err(e) -> {
+          self.keep(e)
+          self.names = []
+          self.depth = depth
+          let more = self.recover(start)
+          if self.faults.len() > self.limits.faults or not more {
+            self.at = self.text.len()
+            break
+          }
+          continue
+        }
+      }
+      if self.faults.len() > self.limits.faults {
+        self.at = self.text.len()
+        break
+      }
+    }
+    out
+  }
+
+  // Remembers a failure, to go on.
+  var fn keep(self, e: Error) {
+    self.faults.push(fault_of(e))
+  }
+
+  /*
+    Goes to the line after the one with a mistake. When that one opened brackets, after the
+    line that closes them. False when nothing is left.
+  */
+  private var fn recover(self, start: Int) -> Bool {
+    var i = start
+    let n = self.text.len()
+    var open = 0
+    let stopped = self.at
+    while i < n {
+      let c = self.text.byte(i)
+      if c == 34 {
+        i = quote_end(self.text, i)
+        continue
+      }
+      if c == 35 or c == 47 and i + 1 < n and self.text.byte(i + 1) == 47 {
+        i = line_end(self.text, i)
+        continue
+      }
+      if c == 40 or c == 91 or c == 123 {
+        open += 1
+      } else if c == 41 or c == 93 or c == 125 {
+        open -= 1
+        if open < 0 {
+          // A bracket too many: the block's own `}` when it stands at the start of a line.
+          open = 0
+        }
+      } else if c == 10 and i >= stopped and open == 0 {
+        self.at = i + 1
+        return true
+      }
+      i++
+    }
+    false
+  }
+
+  // One attribute or one block.
+  private var fn line(self) -> Line! {
+    let start = self.at
+    let name = self.name_here("an attribute, like `city = \"Montreal\"`, or a block, like `cafe \"mile_end\" \{`")
+    let at = self.since(start)
+    self.space()
+
+    let c = self.peek(0)
+    if c == 61 and self.peek(1) != 61 {
+      self.at += 1
+      let made = self.attribute(at, name)
+      self.space()
+      if not self.is_done() and not self.is_line_break() {
+        return refused(self.here(), self.after_value())
+      }
+      return OfAttribute(made)
+    }
+    if c == 123 or c == 34 or is_name_start(self.text, self.at) {
+      let made = self.block(at, name)
+      self.space()
+      if not self.is_done() and not self.is_line_break() {
+        return refused(self.here(), "a block ends its line: put what follows on the next one")
+      }
+      return OfBlock(made)
+    }
+    let help = c == 58 ? ": use `=` in place of `:`" : c == 46 ? ": a name has no dots" : ""
+    return refused(at, "after `{name}` comes `=` and a value, or `\{` and a block, not {self.found()}{help}")
+  }
+
+  // Why the line can't go on after a value.
+  private fn after_value(self) -> String {
+    let c = self.peek(0)
+    let help = match c {
+      59 -> ": a line needs no `;`"
+      44 -> ": a comma goes only between the items of a list or an object"
+      38 -> ": AND is written `&&`"
+      124 -> ": OR is written `||`"
+      61 -> ": two values are compared with `==`"
+      _ -> ""
+    }
+    "a value ends its line, and here follows {self.found()}{help}"
+  }
+
+  private var fn name_here(self, wanted: String) -> String! {
+    let end = name_end(self.text, self.at)
+    if end == self.at {
+      let help = self.peek(0) == 34 ? ": a name has no quotes" : ""
+      return refused(self.here(), "here goes {wanted}, not {self.found()}{help}")
+    }
+    let name = self.text.slice(self.at, end)
+    self.at = end
+    name
+  }
+
+  // What follows the `=` of an attribute.
+  private var fn attribute(self, at: Int, name: String) -> Attribute! {
+    self.space()
+    let node = self.expression()
+    Attribute(at, name, node)
+  }
+
+  private var fn block(self, at: Int, kind: String) -> Block! {
+    self.down()
+    var labels: List[Label] = []
+    while self.peek(0) != 123 {
+      let start = self.at
+      if self.peek(0) == 34 {
+        let label = self.plain_text("a label")
+        labels.push(Label(self.since(start), label))
+      } else {
+        let label = self.name_here("a label in quotes, or the `\{` of the block `{kind}`")
+        labels.push(Label(self.since(start), label))
+      }
+      self.space()
+    }
+
+    let open = self.at
+    self.at += 1
+    self.space()
+    let body = self.is_line_break() or self.is_done() ? self.body(true) : self.short_body()
+    if self.is_done() {
+      return refused(span(open, open + 1), "this `\{` is never closed: the block `{kind}` needs a `}`")
+    }
+    let close = self.at
+    self.at += 1
+    self.up()
+    Block(at, kind, labels, open, close, body)
+  }
+
+  // A block on one line: `\{ }` or `\{ city = "Laval" }`.
+  private var fn short_body(self) -> Body! {
+    if self.peek(0) == 125 {
+      return Body()
+    }
+    let start = self.at
+    let name = self.name_here("the name of an attribute, or `}`")
+    let at = self.since(start)
+    self.space()
+    if self.peek(0) != 61 {
+      return refused(self.here(), "a block on one line has one attribute and nothing else: put `{name}` on a line of its own")
+    }
+    self.at += 1
+    let attribute = self.attribute(at, name)
+    self.space()
+    if self.peek(0) != 125 {
+      return refused(self.here(), "a block on one line has one attribute, then `}`: give each part a line of its own")
+    }
+    Body([attribute])
+  }
+
+  // ============================================================== expressions
+
+  // A whole expression: `a ? b : c`, or less.
+  var fn expression(self) -> Node! {
+    self.down()
+    let start = self.at
+    let left = self.calculation(1)
+    if self.peek(0) != 63 {
+      self.up()
+      return left
+    }
+
+    self.at += 1
+    self.space()
+    let yes = self.expression()
+    if self.peek(0) != 58 {
+      return refused(self.here(), "`a ? b : c` needs its `:`, and here is {self.found()}")
+    }
+    self.at += 1
+    self.space()
+    let no = self.expression()
+    self.up()
+    tree.Choose(self.since_node(start, no), left, yes, no)
+  }
+
+  // From a place to where a node ends.
+  private fn since_node(self, start: Int, last: Node) -> Int {
+    span(start, to_of(piece_of(last)))
+  }
+
+  // Values with operators between them, those that bind as `level` or tighter.
+  private var fn calculation(self, level: Int) -> Node! {
+    let start = self.at
+    var left = self.term()
+    self.space()
+    while true {
+      let how = self.operator()
+      let found = level_of(how)
+      if found < level {
+        break
+      }
+      self.at += how.text().len()
+      self.space()
+
+      // From left to right: what follows binds tighter, or waits for the next turn.
+      let right = self.calculation(found + 1)
+      left = tree.Binary(self.since_node(start, right), how, left, right)
+    }
+    left
+  }
+
+  // The operator here. `none` stands for "no operator", as it binds the least.
+  private fn operator(self) -> Operator {
+    let c = self.peek(0)
+    let next = self.peek(1)
+    match c {
+      43 -> tree.Plus
+      45 -> tree.Minus
+      42 -> tree.Times
+      47 -> next == 42 ? tree.NoOperator : tree.Divided
+      37 -> tree.Rest
+      61 -> next == 61 ? tree.Equal : tree.NoOperator
+      33 -> next == 61 ? tree.Different : tree.NoOperator
+      60 -> next == 61 ? tree.LessOrEqual : next == 60 ? tree.NoOperator : tree.Less
+      62 -> next == 61 ? tree.MoreOrEqual : tree.More
+      38 -> next == 38 ? tree.And : tree.NoOperator
+      124 -> next == 124 ? tree.Or : tree.NoOperator
+      _ -> tree.NoOperator
+    }
+  }
+
+  // One value, with the `.b`, `[c]` and `[*]` after it.
+  private var fn term(self) -> Node! {
+    let c = self.peek(0)
+    if c == 45 or c == 33 {
+      let start = self.at
+      self.down()
+      self.at += 1
+      self.space()
+      let of = self.term()
+      self.up()
+      let at = self.since_node(start, of)
+      return c == 33 ? tree.Not(at, of) : tree.Negative(at, of)
+    }
+    let start = self.at
+    let first = self.value()
+    self.steps(start, first)
+  }
+
+  private var fn value(self) -> Node! {
+    let start = self.at
+    let c = self.peek(0)
+    if is_digit(c) {
+      return self.number()
+    }
+    if is_name_start(self.text, start) {
+      return self.word()
+    }
+    match c {
+      34 -> self.quoted()
+      91 -> self.list()
+      123 -> self.object()
+      40 -> self.parens()
+      60 -> self.long_text()
+      _ -> return refused(self.here(), self.no_value(c))
+    }
+  }
+
+  private fn no_value(self, c: Int) -> String {
+    match c {
+      39 -> "a text goes in double quotes, like \"Laval\", not in single ones"
+      96 -> "a text goes in double quotes, or between `<<END` and `END` when it has many lines"
+      46 -> "a number has a digit before its point: `0.5`"
+      226 -> "a text goes in straight quotes, like \"Laval\", not in curved ones"
+      _ -> "here goes a value, not {self.found()}"
+    }
+  }
+
+  private var fn number(self) -> Node! {
+    let start = self.at
+    var i = digits_end(self.text, start)
+    if i + 1 < self.text.len() and self.text.byte(i) == 46 and is_digit(self.text.byte(i + 1)) {
+      i = digits_end(self.text, i + 1)
+    }
+    let e = i < self.text.len() ? self.text.byte(i) : 0
+    if e == 101 or e == 69 {
+      let sign = i + 1 < self.text.len() ? self.text.byte(i + 1) : 0
+      let from = sign == 43 or sign == 45 ? i + 2 : i + 1
+      let to = digits_end(self.text, from)
+      if to > from {
+        i = to
+      }
+    }
+    self.at = i
+    let at = self.since(start)
+    if i < self.text.len() and self.text.byte(i) == 46 and self.peek(1) == 46 and self.peek(2) != 46 {
+      return refused(at, "this isn't a number: it has two points")
+    }
+    match read_number(self.text.slice(start, i)) {
+      some(v) -> tree.Literal(at, v)
+      none -> return refused(at, "this number is too large: at most 10,000 digits on each side of the point")
+    }
+  }
+
+  // `true`, a variable, or a function with what it's given.
+  private var fn word(self) -> Node! {
+    let start = self.at
+    let end = name_end(self.text, start)
+    let name = self.text.slice(start, end)
+    self.at = end
+    let at = self.since(start)
+
+    // `name(`, and `provider::name(`.
+    self.space()
+    let c = self.peek(0)
+    if c == 40 or c == 58 and self.peek(1) == 58 {
+      return self.call(start, name)
+    }
+
+    var i = self.names.len() - 1
+    while i >= 0 {
+      if self.names[i] == name {
+        return tree.Local(at, i, name)
+      }
+      i -= 1
+    }
+    match name {
+      "true" -> tree.Literal(at, YES)
+      "false" -> tree.Literal(at, NO)
+      "null" -> tree.Literal(at, NOTHING)
+      _ -> tree.Variable(at, name)
+    }
+  }
+
+  private var fn call(self, start: Int, first: String) -> Node! {
+    var parts = [first]
+    while self.peek(0) == 58 and self.peek(1) == 58 {
+      self.at += 2
+      self.space()
+      let next = self.name_here("the rest of the function's name")
+      parts.push(next)
+      self.space()
+    }
+    let name = parts.join("::")
+    if self.peek(0) != 40 {
+      return refused(self.here(), "after `{name}` comes `(`, not {self.found()}")
+    }
+
+    let open = self.at
+    self.down()
+    self.at += 1
+    let before = self.loose
+    self.loose = true
+    self.space()
+    var given: List[Node] = []
+    var spread = false
+    while self.peek(0) != 41 {
+      let made = self.expression()
+      given.push(made)
+      if self.peek(0) == 46 and self.peek(1) == 46 and self.peek(2) == 46 {
+        self.at += 3
+        spread = true
+        self.space()
+        if self.peek(0) != 41 {
+          return refused(self.here(), "`...` goes after the last value, right before the `)`")
+        }
+        break
+      }
+      if self.peek(0) == 44 {
+        self.at += 1
+        self.space()
+      } else if self.peek(0) != 41 {
+        return self.not_closed(open, "a comma or `)`")
+      }
+    }
+    self.at += 1
+    self.loose = before
+    self.up()
+    tree.Call(self.since(start), name, given, spread)
+  }
+
+  // A bracket that has no end, or something else in it.
+  private fn not_closed(self, open: Int, wanted: String) -> Node! {
+    if self.is_done() {
+      let bracket = self.text.slice(open, open + 1)
+      return refused(span(open, open + 1), "this `{bracket}` is never closed")
+    }
+    return refused(self.here(), "here goes {wanted}, not {self.found()}")
+  }
+
+  private var fn parens(self) -> Node! {
+    let start = self.at
+    self.at += 1
+    let before = self.loose
+    self.loose = true
+    self.space()
+    let of = self.expression()
+    if self.peek(0) != 41 {
+      return self.not_closed(start, "`)`")
+    }
+    self.at += 1
+    self.loose = before
+    tree.Parens(self.since(start), of)
+  }
+
+  // ============================================================== lists and objects
+
+  // Whether a `for` starts here: `for` is a word of its own there, never a variable.
+  private fn is_for(self) -> Bool {
+    self.peek(0) == 102 and self.peek(1) == 111 and self.peek(2) == 114 and name_end(self.text, self.at) == self.at + 3
+  }
+
+  private var fn list(self) -> Node! {
+    let start = self.at
+    self.at += 1
+    let before = self.loose
+    self.loose = true
+    self.space()
+    if self.is_for() {
+      let made = self.for_items(start)
+      self.loose = before
+      return made
+    }
+
+    var items: List[Node] = []
+    while self.peek(0) != 93 {
+      let made = self.expression()
+      items.push(made)
+      if self.peek(0) == 44 {
+        self.at += 1
+        self.space()
+      } else if self.peek(0) != 93 {
+        return self.not_closed(start, "a comma or `]`")
+      }
+    }
+    self.at += 1
+    self.loose = before
+    tree.Items(self.since(start), items)
+  }
+
+  private var fn object(self) -> Node! {
+    let start = self.at
+    self.at += 1
+    let before = self.loose
+
+    // The first name can come on a later line. After it, a line break ends an item.
+    self.loose = true
+    self.space()
+    if self.is_for() {
+      let made = self.for_pairs(start)
+      self.loose = before
+      return made
+    }
+
+    var keys: List[Node] = []
+    var items: List[Node] = []
+    while self.peek(0) != 125 {
+      self.loose = false
+      let key = self.expression()
+      let c = self.peek(0)
+      if c != 61 and c != 58 {
+        return self.not_closed(start, "`=` and the value of this key")
+      }
+      self.at += 1
+      self.space()
+      keys.push(as_key(key))
+      let made = self.expression()
+      items.push(made)
+
+      let comma = self.peek(0) == 44
+      if comma {
+        self.at += 1
+      } else if not self.is_line_break() and self.peek(0) != 125 {
+        return self.not_closed(start, "a comma, a new line or `}`")
+      }
+      self.loose = true
+      self.space()
+    }
+    self.at += 1
+    self.loose = before
+    tree.Pairs(self.since(start), keys, items)
+  }
+
+  // ============================================================== for
+
+  // `for k, v in list:`, up to the colon. Its names are there for what follows.
+  private var fn for_head(self) -> ForHead! {
+    self.at += 3
+    self.space()
+    let head = self.for_names()
+    if self.peek(0) != 58 {
+      return refused(self.here(), "here goes the `:` of the `for`, not {self.found()}")
+    }
+    self.at += 1
+    self.space()
+    head
+  }
+
+  // `k, v in list`. A `for` with one name has the item. Then both places are taken still,
+  // so that a name is always at the same place.
+  var fn for_names(self) -> ForHead! {
+    let first = self.name_here("a name for each item, as in `for city in cities`")
+    self.space()
+    var second = ""
+    if self.peek(0) == 44 {
+      self.at += 1
+      self.space()
+      second = self.name_here("the second name of the `for`")
+      self.space()
+    }
+    let word = name_end(self.text, self.at)
+    if self.text.slice(self.at, word) != "in" {
+      return refused(self.here(), "here goes `in` and a list, not {self.found()}")
+    }
+    self.at = word
+    self.space()
+    let of = self.expression()
+    self.names.push(second == "" ? "" : first)
+    self.names.push(second == "" ? first : second)
+    ForHead(of, second != "")
+  }
+
+  // The names of a `for` go when it ends.
+  var fn forget_names(self) {
+    let _ = self.names.pop()
+    let _ = self.names.pop()
+  }
+
+  // `if x > 1`, when it's there.
+  private var fn for_condition(self) -> Node?! {
+    let word = name_end(self.text, self.at)
+    if self.text.slice(self.at, word) != "if" {
+      return none
+    }
+    self.at = word
+    self.space()
+    let node = self.expression()
+    some_node(node)
+  }
+
+  private var fn for_items(self, start: Int) -> Node! {
+    let head = self.for_head()
+    let each = self.expression()
+    if self.peek(0) == 61 and self.peek(1) == 62 {
+      return refused(self.here(), "`=>` makes an object, and that goes between `\{` and `}`")
+    }
+    let keep = self.for_condition()
+    if self.peek(0) != 93 {
+      return self.not_closed(start, "the `]` of the `for`, or `if`")
+    }
+    self.at += 1
+    self.forget_names()
+    tree.ForItems(self.since(start), head.of, head.key, each, keep)
+  }
+
+  private var fn for_pairs(self, start: Int) -> Node! {
+    let head = self.for_head()
+    let name = self.expression()
+    if self.peek(0) != 61 or self.peek(1) != 62 {
+      return refused(self.here(), "here goes `=>` and the value of this key, not {self.found()}")
+    }
+    self.at += 2
+    self.space()
+    let each = self.expression()
+    var group = false
+    if self.peek(0) == 46 and self.peek(1) == 46 and self.peek(2) == 46 {
+      self.at += 3
+      self.space()
+      group = true
+    }
+    let keep = self.for_condition()
+    if self.peek(0) != 125 {
+      return self.not_closed(start, "the `}` of the `for`, or `if`")
+    }
+    self.at += 1
+    self.forget_names()
+    tree.ForPairs(self.since(start), head.of, head.key, name, each, keep, group)
+  }
+
+  // ============================================================== steps: .b [c] .* [*]
+
+  // The steps after `first`.
+  private var fn steps(self, start: Int, first: Node) -> Node! {
+    var node = first
+    var count = 0
+    while true {
+      self.space()
+      let c = self.peek(0)
+      if c == 46 and self.peek(1) != 46 {
+        self.at += 1
+        self.space()
+        if self.peek(0) == 42 {
+          self.at += 1
+          node = self.splat(start, node, false)
+        } else {
+          node = self.dot(start, node)
+        }
+      } else if c == 91 {
+        node = self.bracket(start, node)
+      } else {
+        break
+      }
+
+      // Each step is a node around the one before it.
+      count += 1
+      if self.depth + count > self.limits.depth {
+        return refused(self.here(), "this has more than {self.limits.depth} steps (the setting `depth`)")
+      }
+    }
+    node
+  }
+
+  // What follows a `.`: a name, or the number of an item, as old files have it.
+  private var fn dot(self, start: Int, node: Node) -> Node! {
+    let from = self.at
+    if is_digit(self.peek(0)) {
+      let end = digits_end(self.text, from)
+      self.at = end
+      if self.peek(0) == 46 and is_digit(self.peek(1)) {
+        return refused(self.since(from), "two numbers after each other: write them in brackets, `[0][1]`")
+      }
+      let number = read_number(self.text.slice(from, end)) ?? NOTHING
+      return tree.Index(self.since(start), node, tree.Literal(self.since(from), number))
+    }
+    let end = name_end(self.text, from)
+    if end == from {
+      return refused(self.here(), "after a `.` comes a name, not {self.found()}")
+    }
+    self.at = end
+    tree.Pick(self.since(start), node, self.text.slice(from, end))
+  }
+
+  private var fn bracket(self, start: Int, node: Node) -> Node! {
+    let open = self.at
+    self.at += 1
+    let before = self.loose
+    self.loose = true
+    self.space()
+    if self.peek(0) == 42 {
+      let star = self.at
+      self.at += 1
+      self.space()
+      if self.peek(0) == 93 {
+        self.at += 1
+        self.loose = before
+        return self.splat(start, node, true)
+      }
+      self.at = star
+    }
+    let key = self.expression()
+    if self.peek(0) != 93 {
+      return self.not_closed(open, "`]`")
+    }
+    self.at += 1
+    self.loose = before
+    tree.Index(self.since(start), node, key)
+  }
+
+  /*
+    What comes after a star, for each item. After `[*]` that is every step. After `.*` it's
+    the names only: in `a.*.b[0]`, the `[0]` is for the list that comes out.
+  */
+  private var fn splat(self, start: Int, node: Node, all: Bool) -> Node! {
+    self.down()
+    let place = self.names.len()
+    let item = tree.Local(self.since(start), place, "")
+    self.names.push("")
+    var each = item
+    if all {
+      each = self.steps(start, item)
+    } else {
+      while self.is_plain_step() {
+        self.space()
+        self.at += 1
+        self.space()
+        each = self.dot(start, each)
+      }
+    }
+    let _ = self.names.pop()
+    self.up()
+    tree.Splat(self.since(start), node, each)
+  }
+
+  // Whether `.name` or `.0` follows.
+  private fn is_plain_step(self) -> Bool {
+    var ahead = self
+    ahead.space()
+    if ahead.peek(0) != 46 {
+      return false
+    }
+    ahead.at += 1
+    ahead.space()
+    is_digit(ahead.peek(0)) or is_name_start(ahead.text, ahead.at)
+  }
+
+  // What follows the whole of a text that must be one expression.
+  var fn only(self) -> Node! {
+    self.loose = true
+    self.space()
+    let node = self.expression()
+    self.space()
+    if not self.is_done() {
+      return refused(self.here(), "the expression ends here, and {self.found()} follows")
+    }
+    node
+  }
+}
+
+type ForHead {
+  of: Node
+  key: Bool
+}
+
+let YES = value.Bool(true)
+let NO = value.Bool(false)
+
+// ================================================================ failures
+
+// A failure about a piece of the text. It gets its line and column at the end.
+fn refused(piece: Int, message: String) -> Error {
+  Invalid(message, {"piece": "{piece}"})
+}
+
+fn fault_of(e: Error) -> Fault {
+  Fault((e.fields["piece"] ?? "0").to_int() ?? 0, e.message)
+}
+
+// ================================================================ helpers
+
+private fn some_node(node: Node) -> Node? {
+  node
+}
+
+private fn level_of(how: Operator) -> Int {
+  match how {
+    Times, Divided, Rest -> 6
+    Plus, Minus -> 5
+    Less, LessOrEqual, More, MoreOrEqual -> 4
+    Equal, Different -> 3
+    And -> 2
+    Or -> 1
+    NoOperator -> 0
+  }
+}
+
+// A key without quotes is its own name, not a variable.
+private fn as_key(node: Node) -> Node {
+  match node {
+    Variable(at, name) -> tree.Key(at, name)
+    Local(at, _, name) -> tree.Key(at, name)
+    Literal(at, v) -> match v {
+      Bool(on) -> tree.Key(at, on ? "true" : "false")
+      Null(_) -> tree.Key(at, "null")
+      _ -> node
+    }
+    Pick(at, _, _) -> is_path(node) ? tree.Unclear(at, node) : node
+    Index(at, _, _) -> is_path(node) ? tree.Unclear(at, node) : node
+    _ -> node
+  }
+}
+
+// Whether it's a variable with steps: `a.b[0]`.
+private fn is_path(node: Node) -> Bool {
+  match node {
+    Variable(_, _), Local(_, _, _) -> true
+    Pick(_, from, _) -> is_path(from)
+    Index(_, from, key) -> match key {
+      Literal(_, _) -> is_path(from)
+      _ -> false
+    }
+    _ -> false
+  }
+}
+
+private fn digits_end(text: String, from: Int) -> Int {
+  var i = from
+  while i < text.len() and is_digit(text.byte(i)) {
+    i++
+  }
+  i
+}
+
+// Where the line that has this place ends: at its line break.
+fn line_end(text: String, from: Int) -> Int {
+  var i = from
+  let n = text.len()
+  while i < n and text.byte(i) != 10 {
+    i++
+  }
+  i > from and i < n and text.byte(i - 1) == 13 ? i - 1 : i
+}
+
+// Where the `/*` that starts here ends. One without an end takes the rest.
+fn comment_end(text: String, from: Int) -> Int {
+  var i = from + 2
+  let n = text.len()
+  while i + 1 < n {
+    if text.byte(i) == 42 and text.byte(i + 1) == 47 {
+      return i + 2
+    }
+    i++
+  }
+  n
+}
+
+// Whether the comment that starts here ends with the text.
+private fn is_closed(text: String, from: Int) -> Bool {
+  let n = text.len()
+  n - from >= 4 and text.byte(n - 2) == 42 and text.byte(n - 1) == 47
+}
+
+// Where a text in quotes ends that starts here, or its line.
+private fn quote_end(text: String, from: Int) -> Int {
+  var i = from + 1
+  let n = text.len()
+  while i < n {
+    let c = text.byte(i)
+    if c == 34 {
+      return i + 1
+    }
+    if c == 10 {
+      return i
+    }
+    i += c == 92 ? 2 : 1
+  }
+  n
+}
+
+// Where the letter that starts here ends: one to four bytes.
+fn letter_end(text: String, at: Int) -> Int {
+  let c = text.byte(at)
+  let size = c < 192 ? 1 : c < 224 ? 2 : c < 240 ? 3 : 4
+  at + size
+}

@@ -1,0 +1,533 @@
+## numbers
+abs(-5) ⇒ 5
+abs(3.5) ⇒ 3.5
+abs("-2") ⇒ 2
+abs(null) ⇒ error: line 1, column 5: `abs` can't take null for `number`
+abs([1]) ⇒ error: line 1, column 5: `abs` can't take this for `number`: a number is required
+ceil(1.2) ⇒ 2
+ceil(-1.2) ⇒ -1
+ceil(7) ⇒ 7
+floor(1.8) ⇒ 1
+floor(-1.2) ⇒ -2
+int(1.9) ⇒ 1
+int(-1.9) ⇒ -1
+log(16, 2) ⇒ 4
+log(100, 10) ⇒ 2
+log(0, 10) ⇒ error: line 1, column 5: `log`: only a number above 0 has a logarithm
+max(1, 5, 3) ⇒ 5
+max([1, 5, 3]...) ⇒ 5
+max() ⇒ error: line 1, column 1: `max`: at least one number is required: a list goes in with `...` after it
+max("7", 5) ⇒ 7
+max(1, null) ⇒ error: line 1, column 8: `max` can't take null for `numbers`
+min(4, 2.5, 9) ⇒ 2.5
+min(list...) ⇒ error: line 1, column 5: `min` can't take this for `numbers`: a number is required
+parseint("100", 10) ⇒ 100
+parseint("ff", 16) ⇒ 255
+parseint("FF", 16) ⇒ 255
+parseint("-ff", 16) ⇒ -255
+parseint("zZ", 62) ⇒ 2231
+parseint("12", 2) ⇒ error: line 1, column 10: `parseint`: this isn't a whole number in base 2
+parseint("", 10) ⇒ error: line 1, column 10: `parseint`: this isn't a whole number in base 10
+parseint("1010", 2) ⇒ 10
+parseint("10", 63) ⇒ error: line 1, column 16: `parseint`: this goes from 2 to 62, and it is 63
+parseint("10", 1) ⇒ error: line 1, column 16: `parseint`: this goes from 2 to 62, and it is 1
+parseint(12, 10) ⇒ 12
+parseint("+12", 10) ⇒ 12
+pow(2, 10) ⇒ 1024
+pow(2, 64) ⇒ 18446744073709551616
+pow(2, 0.5) ⇒ 1.4142135623730951
+pow(10, -2) ⇒ 0.01
+pow(-2, 3) ⇒ -8
+signum(-8) ⇒ -1
+signum(0) ⇒ 0
+signum(0.5) ⇒ 1
+## texts
+chomp("Laval\n\n") ⇒ "Laval"
+chomp("Laval\r\n") ⇒ "Laval"
+chomp("La\nval") ⇒ "La\nval"
+chomp("Laval") ⇒ "Laval"
+indent(2, "a\nb\n\nc") ⇒ "a\n  b\n  \n  c"
+indent(0, "a\nb") ⇒ "a\nb"
+indent(-1, "a\nb") ⇒ error: line 1, column 8: `indent`: this can't be below 0
+join(", ", ["a", "b"]) ⇒ "a, b"
+join("-", ["a"], ["b", "c"]) ⇒ "a-b-c"
+join("-", []) ⇒ ""
+join("-", [1, 2]) ⇒ "1-2"
+join("-", ["a", null]) ⇒ error: line 1, column 11: `join`: item 1 of the list is null
+join("-", "a") ⇒ error: line 1, column 11: `join` can't take this for `lists`: a list of strings is required
+join("-") ⇒ error: line 1, column 1: `join`: it needs a list to join
+join("-", list) ⇒ "a-b"
+join("-", set) ⇒ "a-b"
+lower("ÉCOLE Saint-Henri") ⇒ "école saint-henri"
+upper("école") ⇒ "ÉCOLE"
+upper("straße") ⇒ "STRAßE"
+upper(5) ⇒ "5"
+upper(true) ⇒ "TRUE"
+title("rue saint-denis") ⇒ "Rue Saint-Denis"
+title("RUE sherbrooke o'keefe") ⇒ "RUE Sherbrooke O'Keefe"
+title("été à montréal") ⇒ "Été À Montréal"
+strlen("été") ⇒ 3
+strlen("👨‍👩‍👧‍👦") ⇒ 1
+strlen("") ⇒ 0
+strrev("Québec") ⇒ "cebéuQ"
+substr("Montreal", 0, 4) ⇒ "Mont"
+substr("Montreal", -4, 2) ⇒ "re"
+substr("Montreal", 3, -1) ⇒ "treal"
+substr("Montreal", 3, 0) ⇒ ""
+substr("Montreal", 20, 2) ⇒ ""
+substr("Montreal", 5, 50) ⇒ "eal"
+substr("été", 1, 1) ⇒ "t"
+substr("Montreal", -20, 3) ⇒ "Mon"
+split(",", "a,b,,c") ⇒ list(string)["a","b","","c"]
+split(",", "") ⇒ list(string)[""]
+split("", "abc") ⇒ list(string)["a","b","c"]
+split("ab", "1ab2ab3") ⇒ list(string)["1","2","3"]
+trim("  a  ", " ") ⇒ "a"
+trim("??!a!??", "!?") ⇒ "a"
+trim("ééaé", "é") ⇒ "a"
+trimprefix("rue Rachel", "rue ") ⇒ "Rachel"
+trimprefix("rue Rachel", "x") ⇒ "rue Rachel"
+trimsuffix("plan.tf", ".tf") ⇒ "plan"
+trimspace("  \n a b \t ") ⇒ "a b"
+replace("a-b-c", "-", "_") ⇒ "a_b_c"
+replace("abc", "", "-") ⇒ "-a-b-c-"
+replace("aaa", "aa", "b") ⇒ "ba"
+regex("[a-z]+", "123abc456") ⇒ "abc"
+regex("(\\d+)-(\\d+)", "514-555") ⇒ ["514","555"]
+regex("(?P<area>\\d+)-(?P<rest>\\d+)", "514-555") ⇒ {"area":"514","rest":"555"}
+regex("(a)|(b)", "b") ⇒ [null(string),"b"]
+regex("x", "abc") ⇒ error: line 1, column 12: `regex`: the pattern finds nothing in this text: `try(regex(...), "")` gives another value then
+regex("[", "abc") ⇒ error: line 1, column 7: `regex`: this isn't a regular expression: regex: missing closing ]: `[` (at character 1 of the pattern)
+regex("(?P<a>x)(y)", "xy") ⇒ error: line 1, column 7: `regex`: give all groups of the pattern a name, or none
+regexall("[a-z]", "1a2b3") ⇒ list(string)["a","b"]
+regexall("([a-z])(\\d)", "a1b2") ⇒ list(tuple([string,string]))[["a","1"],["b","2"]]
+regexall("x", "abc") ⇒ list(string)[]
+regexreplace("a1b22", "[0-9]+", "#") ⇒ "a#b#"
+regexreplace("john smith", "(\\w+) (\\w+)", "$2 $1") ⇒ "smith john"
+regexreplace("abc", "b", "$${1}x") ⇒ "axc"
+regexreplace("abc", "(b)", "<$1>") ⇒ "a<b>c"
+## format
+format("Hello, %s!", "Laval") ⇒ "Hello, Laval!"
+format("%d cafes", 24) ⇒ "24 cafes"
+format("%05d|%5d|%-5d|", 42, 42, 42) ⇒ "00042|   42|42   |"
+format("%+d % d", 5, 5) ⇒ "+5  5"
+format("%x %X %o %b", 255, 255, 8, 5) ⇒ "ff FF 10 101"
+format("%#x %#o", 255, 8) ⇒ "0xff 010"
+format("%.2f", 3.14159) ⇒ "3.14"
+format("%8.3f|%-8.1f|%08.2f", 3.14159, 2.55, -3.14159) ⇒ "   3.142|2.6     |-0003.14"
+format("%f", 1) ⇒ "1.000000"
+format("%e", 12345.678) ⇒ "1.234568e+04"
+format("%E", 0.00012) ⇒ "1.200000E-04"
+format("%.3e", 0) ⇒ "0.000e+00"
+format("%g", 0.00001234) ⇒ "1.234e-05"
+format("%g", 123456789) ⇒ "1.23456789e+08"
+format("%G", 1e20) ⇒ "1E+20"
+format("%.3g", 1234.5678) ⇒ "1.23e+03"
+format("%.3g", 0.00012345) ⇒ "0.000123"
+format("%v", 1000000) ⇒ "1e+06"
+format("%v", 999999) ⇒ "999999"
+format("%v", 1.5) ⇒ "1.5"
+format("%v", 0.1) ⇒ "0.1"
+format("%v", "x") ⇒ "x"
+format("%v", true) ⇒ "true"
+format("%v", null) ⇒ "null"
+format("%v", [1, "a", null]) ⇒ "[1,\"a\",null]"
+format("%v", {a = 1}) ⇒ "{\"a\":1}"
+format("%#v", "a\"b") ⇒ "\"a\\\"b\""
+format("%#v", 1.5) ⇒ "1.5"
+format("%q", "a\"b\n") ⇒ "\"a\\\"b\\n\""
+format("%q", 5) ⇒ "\"5\""
+format("%t", true) ⇒ "true"
+format("%t", "true") ⇒ "true"
+format("%t", 1) ⇒ error: line 1, column 14: `format`: `%t`: true or false is required
+format("%s", null) ⇒ error: line 1, column 14: `format`: `%s` can't show null: `%v` can
+format("%s", [1]) ⇒ error: line 1, column 14: `format`: `%s`: a string is required: `%v` or `jsonencode` show any value
+format("%d", 1.5) ⇒ error: line 1, column 14: `format`: `%d` shows a whole number, and this is 1.5: use `%f` or `floor`
+format("%d", "12") ⇒ "12"
+format("%d", "x") ⇒ error: line 1, column 14: `format`: `%d`: a number is required
+format("%10s|%-10s|", "été", "été") ⇒ "       été|été       |"
+format("%.2s", "Montreal") ⇒ "Mo"
+format("%5.2s|", "Montreal") ⇒ "   Mo|"
+format("%05s", "ab") ⇒ "000ab"
+format("%[2]s %[1]s", "a", "b") ⇒ "b a"
+format("%[2]s %s", "a", "b") ⇒ error: line 1, column 8: `format`: `%s` needs argument 4, and there are 3
+format("%[3]s", "a", "b") ⇒ error: line 1, column 8: `format`: `%[3]s` needs argument 4, and there are 3
+format("%s") ⇒ error: line 1, column 8: `format`: `%s` needs argument 2, and there are 1
+format("%s", "a", "b") ⇒ error: line 1, column 19: `format`: the text uses only 1 of the values after it
+format("a", "b") ⇒ error: line 1, column 13: `format`: the text has no `%` for this argument
+format("%%") ⇒ "%"
+format("100%") ⇒ error: line 1, column 8: `format`: the text ends inside of a `%`: a `%` alone is written `%%`
+format("%z", 1) ⇒ error: line 1, column 8: `format`: there's no `%z`: after a `%` comes one of v, s, q, d, b, o, x, X, f, e, E, g, G and t
+format("%!", 1) ⇒ error: line 1, column 8: `format`: there's no `%!`: after a `%` comes one of v, s, q, d, b, o, x, X, f, e, E, g, G and t
+format("%10v|", "a") ⇒ "         a|"
+format("%-6v|", 12) ⇒ "12    |"
+format("%.0f", 2.5) ⇒ "2"
+format("%.0f", 3.5) ⇒ "4"
+format("%.1f", 0.25) ⇒ "0.2"
+format("%.0f", 0.5) ⇒ "0"
+format("%.1f", 9.99) ⇒ "10.0"
+format("%d", 12345678901234567890) ⇒ "12345678901234567890"
+format("%.5d", 42) ⇒ "00042"
+format("%+.1f", 2) ⇒ "+2.0"
+format("%x", -255) ⇒ "-ff"
+format("%s", later) ⇒ unknown(string)
+format("%s", 1.50) ⇒ "1.5"
+formatlist("%s!", ["a", "b"]) ⇒ list(string)["a!","b!"]
+formatlist("%s-%s", ["a", "b"], "x") ⇒ list(string)["a-x","b-x"]
+formatlist("%s-%s", ["a", "b"], ["c"]) ⇒ error: line 1, column 33: `formatlist`: this list has 1 items, and the one before it 2: they must be of one length
+formatlist("%s-%s", ["a", "b"], ["c", "d"]) ⇒ list(string)["a-c","b-d"]
+formatlist("%s", []) ⇒ list(string)[]
+formatlist("x") ⇒ list(string)["x"]
+formatlist("%s", "a") ⇒ list(string)["a"]
+formatlist("%d", ["x"]) ⇒ error: line 1, column 12: `formatlist`: `%d`: a number is required, for item 0 of the list in argument 2
+## lists
+chunklist(["a", "b", "c"], 2) ⇒ list(list(string))[list(string)["a","b"],list(string)["c"]]
+chunklist(["a", "b", "c"], 0) ⇒ list(list(string))[list(string)["a","b","c"]]
+chunklist(["a", "b", "c"], -1) ⇒ error: line 1, column 28: `chunklist`: this can't be below 0
+chunklist([], 2) ⇒ list(list(any))[]
+chunklist(list, 1) ⇒ list(list(string))[list(string)["a"],list(string)["b"]]
+coalesce(null, "a", "b") ⇒ "a"
+coalesce(null, null) ⇒ error: line 1, column 1: `coalesce`: all that it was given is null
+coalesce() ⇒ error: line 1, column 1: `coalesce`: all that it was given is null
+coalesce(1, "a") ⇒ "1"
+coalesce(null, 1, "a") ⇒ "1"
+coalesce([1], ["a"]) ⇒ ["1"]
+coalesce(later, "a") ⇒ unknown(any)
+coalescelist([], ["a"], ["b"]) ⇒ ["a"]
+coalescelist([], []) ⇒ error: line 1, column 1: `coalescelist`: all the lists are empty or null
+coalescelist() ⇒ error: line 1, column 1: `coalescelist`: all the lists are empty or null
+coalescelist(list, ["z"]) ⇒ list(string)["a","b"]
+compact(["a", "", "b", null]) ⇒ list(string)["a","b"]
+compact([]) ⇒ list(string)[]
+compact([1, 2]) ⇒ list(string)["1","2"]
+concat(["a"], ["b", 1]) ⇒ ["a","b",1]
+concat(list, list) ⇒ list(string)["a","b","a","b"]
+concat(list, ["c"]) ⇒ ["a","b","c"]
+concat([], []) ⇒ []
+concat() ⇒ error: line 1, column 1: `concat`: it needs a list
+concat("a", ["b"]) ⇒ error: line 1, column 8: `concat`: a list is required, and this is a string
+concat(set, ["c"]) ⇒ error: line 1, column 8: `concat`: a set has no order: `tolist` makes a list of it
+contains(["a", "b"], "a") ⇒ true
+contains(["a", "b"], "z") ⇒ false
+contains([1, 2], "1") ⇒ false
+contains([], 1) ⇒ false
+contains(set, "b") ⇒ true
+contains({a = 1}, "a") ⇒ error: line 1, column 10: `contains`: a list is required, and this is an object
+contains(["a", later], "a") ⇒ true
+contains(["a", later], "b") ⇒ unknown(bool)
+distinct(["b", "a", "b"]) ⇒ list(string)["b","a"]
+distinct([1, "1", 1.0]) ⇒ list(string)["1"]
+distinct([]) ⇒ list(any)[]
+distinct(list) ⇒ list(string)["a","b"]
+element(["a", "b", "c"], 1) ⇒ "b"
+element(["a", "b", "c"], 4) ⇒ "b"
+element(["a", "b", "c"], -1) ⇒ "c"
+element([], 0) ⇒ error: line 1, column 9: `element`: an empty list has no item to give
+element(["a"], 1.5) ⇒ error: line 1, column 16: `element`: a whole number is required, and this is 1.5
+element(list, 3) ⇒ "b"
+element(set, 0) ⇒ error: line 1, column 9: `element`: a set has no order: `tolist` makes a list of it
+flatten([[1, 2], [3, [4, 5]], []]) ⇒ [1,2,3,4,5]
+flatten([]) ⇒ []
+flatten([list, set]) ⇒ ["a","b","a","b"]
+flatten("a") ⇒ error: line 1, column 9: `flatten`: a list is required, and this is a string
+flatten([[later_list]]) ⇒ unknown(any)
+flatten([later, [1]]) ⇒ [unknown(string),1]
+hasindex([1, 2], 1) ⇒ true
+hasindex([1, 2], 2) ⇒ false
+hasindex({a = 1}, "a") ⇒ true
+hasindex({a = 1}, "b") ⇒ false
+hasindex([1, 2], "0") ⇒ false
+hasindex(map, "a") ⇒ true
+hasindex("abc", 0) ⇒ error: line 1, column 10: `hasindex`: a list, a map or an object is required
+keys({b = 1, a = 2}) ⇒ ["a","b"]
+keys(map) ⇒ list(string)["a","b"]
+keys({}) ⇒ []
+keys([1]) ⇒ error: line 1, column 6: `keys`: a map or an object is required, and this is a list
+length([1, 2, 3]) ⇒ 3
+length({a = 1}) ⇒ 1
+length(set) ⇒ 2
+length({}) ⇒ 0
+length(5) ⇒ error: line 1, column 8: `length`: only a list, a set, a map, an object or a string has a length, not a number
+lookup({a = 1}, "a", 0) ⇒ 1
+lookup({a = 1}, "b", 0) ⇒ 0
+lookup({a = 1}, "b") ⇒ error: line 1, column 17: `lookup`: there's no `b`: a third argument says what it is then
+lookup(map, "a", "z") ⇒ "x"
+lookup(map, "c", "z") ⇒ "z"
+lookup(map, "c", 5) ⇒ "5"
+lookup([1], "a", 0) ⇒ error: line 1, column 8: `lookup`: a map or an object is required, and this is a list
+merge({a = 1}, {b = 2}, {a = 3}) ⇒ {"a":3,"b":2}
+merge({a = 1}, null) ⇒ {"a":1}
+merge() ⇒ {}
+merge(map, map) ⇒ map(string){"a":"x","b":"y"}
+merge(map, {c = 1}) ⇒ {"a":"x","b":"y","c":1}
+merge({}, {}) ⇒ {}
+merge([1], {a = 1}) ⇒ error: line 1, column 7: `merge`: a map or an object is required, and this is a list
+merge({a = {b = 1}}, {a = {c = 2}}) ⇒ {"a":{"c":2}}
+range(3) ⇒ list(number)[0,1,2]
+range(1, 4) ⇒ list(number)[1,2,3]
+range(0, 10, 3) ⇒ list(number)[0,3,6,9]
+range(3, 0) ⇒ list(number)[3,2,1]
+range(3, 0, -1) ⇒ list(number)[3,2,1]
+range(0, 3, -1) ⇒ error: line 1, column 13: `range`: with a step of -1, 3 is never reached from 0
+range(0, 1, 0.25) ⇒ list(number)[0,0.25,0.5,0.75]
+range(0) ⇒ list(number)[]
+range(-3) ⇒ list(number)[0,-1,-2]
+range(0, 3, 0) ⇒ error: line 1, column 13: `range`: a step of 0 goes nowhere
+range() ⇒ error: line 1, column 1: `range`: it takes an end, a start and an end, or a start, an end and a step
+range(1, 2, 3, 4) ⇒ error: line 1, column 1: `range`: it takes an end, a start and an end, or a start, an end and a step
+range(2, 2) ⇒ list(number)[]
+reverse([1, 2, 3]) ⇒ [3,2,1]
+reverse(list) ⇒ list(string)["b","a"]
+reverse([]) ⇒ []
+reverse(set) ⇒ list(string)["b","a"]
+reverse("abc") ⇒ error: line 1, column 9: `reverse`: a list is required, and this is a string
+sethaselement(["a", "b"], "a") ⇒ true
+sethaselement(["a", "b"], "c") ⇒ false
+setintersection(["a", "b"], ["b", "c"]) ⇒ set(string)["b"]
+setintersection(["a"], ["b"]) ⇒ set(string)[]
+setintersection([1, 2], ["2", "3"]) ⇒ set(string)["2"]
+setunion(["a", "b"], ["b", "c"]) ⇒ set(string)["a","b","c"]
+setunion([1], ["a"]) ⇒ set(string)["1","a"]
+setunion(["a"]) ⇒ set(string)["a"]
+setunion([], ["a"]) ⇒ set(string)["a"]
+setunion([[1]], ["a"]) ⇒ error: line 1, column 1: `setunion`: all the sets must have items of one type
+setsubtract(["a", "b"], ["b"]) ⇒ set(string)["a"]
+setsubtract(["a"], []) ⇒ set(string)["a"]
+setsymmetricdifference(["a", "b"], ["b", "c"]) ⇒ set(string)["a","c"]
+setproduct(["a", "b"], [1, 2]) ⇒ list(tuple([string,number]))[["a",1],["a",2],["b",1],["b",2]]
+setproduct(set, set) ⇒ set(tuple([string,string]))[["a","a"],["a","b"],["b","a"],["b","b"]]
+setproduct(["a"], []) ⇒ list(tuple([string,any]))[]
+setproduct(["a"]) ⇒ error: line 1, column 1: `setproduct`: it needs two lists or more
+setproduct(list, set) ⇒ set(tuple([string,string]))[["a","a"],["a","b"],["b","a"],["b","b"]]
+setproduct(["a", 1], ["b"]) ⇒ list(tuple([string,string]))[["a","b"],["1","b"]]
+slice(["a", "b", "c", "d"], 1, 3) ⇒ ["b","c"]
+slice(["a", "b"], 0, 0) ⇒ []
+slice(["a", "b"], 0, 5) ⇒ error: line 1, column 22: `slice`: this goes from 0 to 2, and it is 5
+slice(["a", "b"], 2, 1) ⇒ error: line 1, column 19: `slice`: the start, 2, comes after the end, 1
+slice(["a", "b"], -1, 1) ⇒ error: line 1, column 19: `slice`: this can't be below 0
+slice(set, 0, 1) ⇒ error: line 1, column 7: `slice`: a set has no order: `tolist` makes a list of it
+slice(list, 1, 2) ⇒ list(string)["b"]
+sort(["b", "a", "C"]) ⇒ list(string)["C","a","b"]
+sort([3, 10, 2]) ⇒ list(string)["10","2","3"]
+sort([]) ⇒ list(string)[]
+sort(["a", null]) ⇒ error: line 1, column 6: `sort`: item 1 is null, which has no place in an order
+sort(set) ⇒ list(string)["a","b"]
+values({b = 1, a = "x"}) ⇒ ["x",1]
+values(map) ⇒ list(string)["x","y"]
+values([1]) ⇒ error: line 1, column 8: `values`: a map or an object is required, and this is a list
+zipmap(["a", "b"], [1, 2]) ⇒ {"a":1,"b":2}
+zipmap(["a", "b"], list) ⇒ map(string){"a":"a","b":"b"}
+zipmap(["a"], [1, 2]) ⇒ error: line 1, column 15: `zipmap`: there are 1 keys and 2 values: they must be as many
+zipmap([], []) ⇒ {}
+zipmap(["a", "a"], [1, 2]) ⇒ {"a":2}
+## encodings
+jsonencode({b = [1, true, null, "é<&>"], a = 1.5}) ⇒ "{\"a\":1.5,\"b\":[1,true,null,\"é\\u003c\\u0026\\u003e\"]}"
+jsonencode(null) ⇒ "null"
+jsonencode("a/b\u2028\"") ⇒ "\"a/b\\u2028\\\"\""
+jsonencode(set) ⇒ "[\"a\",\"b\"]"
+jsonencode(later) ⇒ unknown(string)
+jsonencode([]) ⇒ "[]"
+jsonencode({}) ⇒ "{}"
+jsonencode(12345678901234567890.5) ⇒ "12345678901234567890.5"
+jsonencode("\u0001\u007f\t") ⇒ "\"\\u0001\\t\""
+jsondecode("{\"a\": [1, 2.50, null, true], \"b\": {}}") ⇒ {"a":[1,2.5,null(any),true],"b":{}}
+jsondecode("12") ⇒ 12
+jsondecode("\"a\"") ⇒ "a"
+jsondecode("null") ⇒ null(any)
+jsondecode("{") ⇒ error: line 1, column 12: `jsondecode`: this isn't JSON: line 1, column 2: here goes a name in double quotes, not the end of the text
+jsondecode("") ⇒ error: line 1, column 12: `jsondecode`: this isn't JSON: line 1, column 1: here goes a value, not the end of the text
+jsondecode("[1,]") ⇒ error: line 1, column 12: `jsondecode`: this isn't JSON: line 1, column 4: a comma goes between two items: JSON has none after the last
+jsondecode("{\"a\":1,\"a\":2}") ⇒ {"a":2}
+csvdecode("a,b\n1,2\n3,4") ⇒ list(object({a=string,b=string}))[{"a":"1","b":"2"},{"a":"3","b":"4"}]
+csvdecode("a,b\n") ⇒ list(object({a=string,b=string}))[]
+csvdecode("") ⇒ error: line 1, column 11: `csvdecode`: the first line has the names of the columns, and there's none
+csvdecode("a,a\n1,2") ⇒ error: line 1, column 11: `csvdecode`: the column `a` comes twice
+csvdecode("a,b\n1") ⇒ error: line 1, column 11: `csvdecode`: line 2 has 1 values, and there are 2 columns
+csvdecode("a,b\n\"x,\"\"y\"\"\",2\n") ⇒ list(object({a=string,b=string}))[{"a":"x,\"y\"","b":"2"}]
+csvdecode("a,b\r\n1,2\r\n") ⇒ list(object({a=string,b=string}))[{"a":"1","b":"2"}]
+csvdecode("a\n\"x") ⇒ error: line 1, column 11: `csvdecode`: line 2: a `"` is never closed
+csvdecode("a,b\n1,x\"y") ⇒ error: line 1, column 11: `csvdecode`: line 2: a `"` inside of a value needs quotes around all of it, and to be written twice
+csvdecode("a\n\n1\n") ⇒ list(object({a=string}))[{"a":"1"}]
+csvdecode("a,b\n1,\n") ⇒ list(object({a=string,b=string}))[{"a":"1","b":""}]
+## dates
+formatdate("YYYY-MM-DD", "2026-07-01T09:05:07Z") ⇒ "2026-07-01"
+formatdate("DD MMM YYYY hh:mm ZZZ", "2026-07-01T09:05:07-04:00") ⇒ "01 Jul 2026 09:05 -0400"
+formatdate("EEEE, DD-MMM-YY hh:mm:ss ZZZ", "2026-07-01T09:05:07Z") ⇒ "Wednesday, 01-Jul-26 09:05:07 UTC"
+formatdate("EEE, D MMMM YYYY, H:m:s aa AA", "2026-07-01T15:05:07Z") ⇒ "Wed, 1 July 2026, 3:5:7 pm PM"
+formatdate("HH 'o''clock' ''", "2026-07-01T00:05:07Z") ⇒ "12 o'clock '"
+formatdate("Z ZZZZ ZZZZZ", "2026-07-01T15:05:07-04:00") ⇒ "-04:00 -0400 -04:00"
+formatdate("Z ZZZZ ZZZZZ", "2026-07-01T15:05:07Z") ⇒ "Z +0000 +00:00"
+formatdate("MM/M D h", "2026-07-01T05:05:07Z") ⇒ "07/7 1 5"
+formatdate("YYY", "2026-07-01T05:05:07Z") ⇒ error: line 1, column 12: `formatdate`: `YYY` stands for no part of a date: a text goes between single quotes
+formatdate("x", "2026-07-01T05:05:07Z") ⇒ error: line 1, column 12: `formatdate`: `x` stands for no part of a date: a text goes between single quotes
+formatdate("'x", "2026-07-01T05:05:07Z") ⇒ error: line 1, column 12: `formatdate`: a `'` is never closed
+formatdate("YYYY", "2026-07-01") ⇒ error: line 1, column 20: `formatdate`: a date is written like 2026-07-01T09:30:00Z, or with an offset at its end: -04:00
+formatdate("YYYY", "2026-13-01T05:05:07Z") ⇒ error: line 1, column 20: `formatdate`: not a date: "2026-13-01T05:05:07Z"
+formatdate("YYYY", "2026-02-30T05:05:07Z") ⇒ error: line 1, column 20: `formatdate`: not a date: "2026-02-30T05:05:07Z"
+formatdate("ss.", "2026-07-01T05:05:07.123Z") ⇒ "07."
+formatdate("", "2026-07-01T05:05:07Z") ⇒ ""
+timeadd("2026-07-01T00:00:00Z", "10m") ⇒ "2026-07-01T00:10:00Z"
+timeadd("2026-07-01T00:00:00Z", "-1h30m") ⇒ "2026-06-30T22:30:00Z"
+timeadd("2026-07-01T00:00:00-04:00", "24h") ⇒ "2026-07-02T00:00:00-04:00"
+timeadd("2026-12-31T23:59:59Z", "1.5s") ⇒ "2027-01-01T00:00:00Z"
+timeadd("2026-07-01T00:00:00Z", "10") ⇒ error: line 1, column 33: `timeadd`: a duration is written like `1h30m`, with h, m, s, ms, us or ns, and this is `10`
+timeadd("2026-07-01T00:00:00Z", "0") ⇒ "2026-07-01T00:00:00Z"
+timeadd("2026-07-01T00:00:00Z", "") ⇒ error: line 1, column 33: `timeadd`: a duration is written like `1h30m`, with h, m, s, ms, us or ns, and this is ``
+timeadd("2026-07-01T00:00:00Z", "1d") ⇒ error: line 1, column 33: `timeadd`: a duration is written like `1h30m`, with h, m, s, ms, us or ns, and this is `1d`
+timeadd("2026-07-01T00:00:00Z", "300ms") ⇒ "2026-07-01T00:00:00Z"
+timeadd("2026-07-01T00:00:00Z", ".5h") ⇒ "2026-07-01T00:30:00Z"
+timeadd("x", "1h") ⇒ error: line 1, column 9: `timeadd`: a date is written like 2026-07-01T09:30:00Z, or with an offset at its end: -04:00
+## types and mistakes
+can(1) ⇒ true
+can(nosuch) ⇒ false
+can(later) ⇒ unknown(bool)
+can(cafes[5]) ⇒ false
+can(1, 2) ⇒ error: line 1, column 1: `can(expression)` takes 1 argument, and got 2
+try(nosuch, 1) ⇒ 1
+try(cafes[5].name, "none") ⇒ "none"
+try(1, nosuch) ⇒ 1
+try(nosuch, nosuch2) ⇒ error: line 1, column 1: all that `try` was given failed: there's no variable `nosuch`; there's no variable `nosuch2`
+try(later, 1) ⇒ unknown(any)
+try() ⇒ error: line 1, column 1: `try` needs an argument
+try(null, 1) ⇒ null(any)
+convert("5", number) ⇒ 5
+convert([1, "a"], list(string)) ⇒ list(string)["1","a"]
+convert({a = "1"}, object({a = number, b = optional(string)})) ⇒ {"a":1,"b":null(string)}
+convert({a = "1"}, object({a = number, b = string})) ⇒ error: line 1, column 9: `convert`: .b: this is required
+convert({a = 1}, map(string)) ⇒ map(string){"a":"1"}
+convert(5, nosuch) ⇒ error: line 1, column 12: there's no type `nosuch`: there is any, string, number, bool, list, set, map, tuple, object
+convert(["1", 2], tuple([number, string])) ⇒ [1,"2"]
+convert([1, 1], set(number)) ⇒ set(number)[1]
+convert(null, string) ⇒ null(string)
+convert([[1], ["a"]], list(list(string))) ⇒ list(list(string))[list(string)["1"],list(string)["a"]]
+convert([[1], ["a"]], list(any)) ⇒ list(tuple([string]))[["1"],["a"]]
+convert({a = 1, b = "x"}, map(any)) ⇒ map(string){"a":"1","b":"x"}
+convert([1, true, "a"], list(any)) ⇒ list(string)["1","true","a"]
+convert([1, [2]], list(any)) ⇒ error: line 1, column 9: `convert`: all the values must be of one type
+tobool("true") ⇒ true
+tobool("false") ⇒ false
+tobool("1") ⇒ true
+tobool("yes") ⇒ error: line 1, column 8: `tobool`: true or false is required
+tobool(1) ⇒ error: line 1, column 8: `tobool`: true or false is required
+tobool(null) ⇒ null(bool)
+tolist(set) ⇒ list(string)["a","b"]
+tolist([1, "a"]) ⇒ list(string)["1","a"]
+tolist([]) ⇒ list(any)[]
+tolist("a") ⇒ error: line 1, column 8: `tolist`: a list of values of one type is required
+tomap({a = 1, b = "x"}) ⇒ map(string){"a":"1","b":"x"}
+tomap({a = 1, b = [1]}) ⇒ error: line 1, column 7: `tomap`: all the values must be of one type
+tomap({}) ⇒ map(any){}
+tonumber("12.50") ⇒ 12.5
+tonumber("x") ⇒ error: line 1, column 10: `tonumber`: a number is required
+tonumber(true) ⇒ error: line 1, column 10: `tonumber`: a number is required
+tonumber("1e3") ⇒ 1000
+tonumber("0x1F") ⇒ error: line 1, column 10: `tonumber`: a number is required
+tonumber(" 1") ⇒ error: line 1, column 10: `tonumber`: a number is required
+toset(["b", "a", "b"]) ⇒ set(string)["a","b"]
+toset([1, "1"]) ⇒ set(string)["1"]
+toset([]) ⇒ set(any)[]
+toset([3, 10, 2]) ⇒ set(number)[2,3,10]
+toset([true, false]) ⇒ set(bool)[false,true]
+toset([[2], [1]]) ⇒ set(tuple([number]))[[1],[2]]
+toset(["é", "z", "a", "B"]) ⇒ set(string)["B","a","z","é"]
+tostring(1.50) ⇒ "1.5"
+tostring(true) ⇒ "true"
+tostring("a") ⇒ "a"
+tostring([1]) ⇒ error: line 1, column 10: `tostring`: a string is required
+tostring(null) ⇒ null(string)
+tostring(12345678901234567890123) ⇒ "12345678901234567890123"
+## only here: what the library of Go does not have
+sum([1, 2.5, "3"]) ⇒ 6.5
+sum([]) ⇒ error: line 1, column 5: `sum`: an empty list has no sum
+sum([1, "x"]) ⇒ error: line 1, column 5: `sum`: a number is required
+endswith("Laval", "val") ⇒ true
+endswith("Laval", "Lav") ⇒ false
+startswith("Laval", "La") ⇒ true
+startswith("Laval", "") ⇒ true
+strcontains("Laval", "av") ⇒ true
+strcontains("Laval", "x") ⇒ false
+replace("a1b22", "/[0-9]+/", "#") ⇒ "a#b#"
+replace("a1b22", "/(/", "#") ⇒ error: line 1, column 18: `replace`: this isn't a regular expression: regex: missing closing ): `(` (at character 1 of the pattern)
+replace("a/b", "/", "-") ⇒ "a-b"
+replace("john smith", "/(\\w+) (\\w+)/", "$2 $1") ⇒ "smith john"
+alltrue([true, true]) ⇒ true
+alltrue([true, false]) ⇒ false
+alltrue([]) ⇒ true
+alltrue(["true", true]) ⇒ true
+alltrue([true, null]) ⇒ false
+anytrue([false, true]) ⇒ true
+anytrue([false, false]) ⇒ false
+anytrue([]) ⇒ false
+anytrue([null, true]) ⇒ true
+index(["a", "b"], "b") ⇒ 1
+index(["a", "b"], "z") ⇒ error: line 1, column 19: `index`: the list has no such item: `contains` says whether it does
+index([], "z") ⇒ error: line 1, column 11: `index`: the list has no such item: `contains` says whether it does
+matchkeys(["i-1", "i-2", "i-3"], ["laval", "montreal", "laval"], ["laval"]) ⇒ ["i-1","i-3"]
+matchkeys(["a"], ["b", "c"], ["b"]) ⇒ error: line 1, column 18: `matchkeys`: there are 1 values and 2 keys: they must be as many
+matchkeys([], [], ["b"]) ⇒ []
+one([]) ⇒ null(any)
+one(["a"]) ⇒ "a"
+one(["a", "b"]) ⇒ error: line 1, column 5: `one`: this has 2 items, where at most one is expected
+one(set) ⇒ error: line 1, column 5: `one`: this has 2 items, where at most one is expected
+one(null) ⇒ error: line 1, column 5: `one` can't take null for `list`
+transpose({a = ["1", "2"], b = ["2"]}) ⇒ map(list(string)){"1":list(string)["a"],"2":list(string)["a","b"]}
+transpose({}) ⇒ map(list(string)){}
+coalesce("", "a") ⇒ "a"
+coalesce("", null) ⇒ error: line 1, column 1: `coalesce`: all that it was given is null or an empty string
+length(cafes) ⇒ 2
+length("été") ⇒ 3
+base64encode("Montréal") ⇒ "TW9udHLDqWFs"
+base64decode("TW9udHLDqWFs") ⇒ "Montréal"
+base64decode("!!") ⇒ error: line 1, column 14: `base64decode`: this isn't base64
+base64decode("/w==") ⇒ error: line 1, column 14: `base64decode`: what is in this base64 isn't a text
+base64sha256("Laval") ⇒ "aquBhfxGkNih8nCpD0m1gREdzmQvOICjmDhFs5WocPo="
+base64sha512("Laval") ⇒ "pDgfXdFRR0W1bHKKS7k82HU6POUpZ9rnse21dM3lprbwuPHzaEhQVI5deQyLETUaBVj7wx5glpmvMO3U/CKXXg=="
+md5("Laval") ⇒ "f474eb20bd0cb3d20b79a6d4de24be14"
+sha1("Laval") ⇒ "fd505db4b7c276b3ec803f2f6352a609b58225c6"
+sha256("Laval") ⇒ "6aab8185fc4690d8a1f270a90f49b581111dce642f3880a3983845b395a870fa"
+sha512("Laval") ⇒ "a4381f5dd1514745b56c728a4bb93cd8753a3ce52967dae7b1edb574cde5a6b6f0b8f1f3684850548e5d790c8b11351a0558fbc31e609699af30edd4fc22975e"
+urlencode("rue Saint-Denis & 5é") ⇒ "rue+Saint-Denis+%26+5%C3%A9"
+urldecode("rue+Saint-Denis+%26+5%C3%A9") ⇒ "rue Saint-Denis & 5é"
+urldecode("%zz") ⇒ error: line 1, column 11: `urldecode`: after `%` come two digits, 0 to 9 and A to F
+uuidv5("dns", "binx-lang.org") ⇒ "7e9184d4-a388-5cd6-8c46-066e1cdd38bb"
+uuidv5("url", "https://binx-lang.org") ⇒ "952511e2-b088-5819-94b4-0e11b822529d"
+uuidv5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "binx-lang.org") ⇒ "7e9184d4-a388-5cd6-8c46-066e1cdd38bb"
+uuidv5("x", "binx-lang.org") ⇒ error: line 1, column 8: `uuidv5`: a namespace is `dns`, `url`, `oid`, `x500` or a UUID
+length(base64gzip("Laval")) ⇒ 36
+timecmp("2026-07-01T00:00:00Z", "2026-07-01T01:00:00Z") ⇒ -1
+timecmp("2026-07-01T00:00:00-04:00", "2026-07-01T04:00:00Z") ⇒ 0
+timecmp("2026-07-02T00:00:00Z", "2026-07-01T04:00:00Z") ⇒ 1
+timecmp("x", "2026-07-01T04:00:00Z") ⇒ error: line 1, column 9: `timecmp`: a date is written like 2026-07-01T09:30:00Z, or with an offset at its end: -04:00
+cidrhost("10.12.112.0/20", 16) ⇒ "10.12.112.16"
+cidrhost("10.12.112.0/20", -1) ⇒ "10.12.127.255"
+cidrhost("10.12.112.0/30", 4) ⇒ error: line 1, column 28: `cidrhost`: the network 10.12.112.0/30 has no address 4
+cidrhost("fd00:fd12:3456:7890:00a2::/72", 34) ⇒ "fd00:fd12:3456:7890::22"
+cidrhost("x", 1) ⇒ error: line 1, column 10: `cidrhost`: a network is written like 10.1.0.0/16: ip: "x" isn't an address: it has neither dots nor colons
+cidrnetmask("172.16.0.0/12") ⇒ "255.240.0.0"
+cidrnetmask("fd00::/8") ⇒ error: line 1, column 13: `cidrnetmask`: only IPv4 has netmasks: IPv6 writes the bits, /8
+cidrsubnet("172.16.0.0/12", 4, 2) ⇒ "172.18.0.0/16"
+cidrsubnet("10.1.2.0/24", 4, 15) ⇒ "10.1.2.240/28"
+cidrsubnet("10.1.2.0/24", 4, 16) ⇒ error: line 1, column 30: `cidrsubnet`: with 4 bits more there's no network number 16
+cidrsubnet("10.1.2.0/24", 9, 0) ⇒ error: line 1, column 27: `cidrsubnet`: a network of /24 has no 9 bits left to divide it by
+cidrsubnet("fd00:fd12:3456:7890::/56", 16, 162) ⇒ "fd00:fd12:3456:7800:a200::/72"
+cidrsubnets("10.1.0.0/16", 4, 4, 8, 4) ⇒ list(string)["10.1.0.0/20","10.1.16.0/20","10.1.32.0/24","10.1.48.0/20"]
+cidrsubnets("10.1.0.0/16") ⇒ list(string)[]
+cidrsubnets("10.1.0.0/30", 1, 1, 1) ⇒ error: line 1, column 34: `cidrsubnets`: there's no room left in 10.1.0.0/30 for this network
+cidrsubnets("10.1.0.0/16", 0) ⇒ error: line 1, column 28: `cidrsubnets`: this goes from 1 to 128, and it is 0
+cidrcontains("192.168.2.0/20", "192.168.2.1") ⇒ true
+cidrcontains("192.168.2.0/20", "192.126.2.1") ⇒ false
+cidrcontains("192.168.2.0/20", "192.168.2.0/22") ⇒ true
+cidrcontains("192.168.2.0/20", "192.168.2.0/12") ⇒ false
+cidrcontains("192.168.2.0/20", "fd00::1") ⇒ false
+templatestring("Hello $${name}", {name = "Laval"}) ⇒ "Hello Laval"
+templatestring("Hello $${nme}", {name = "Laval"}) ⇒ error: line 1, column 16: in this template, line 1, column 9: there's no variable `nme`: did you mean `name`?
+templatestring("Hello $${", {name = "Laval"}) ⇒ error: line 1, column 16: in this template, line 1, column 9: here goes a value, not the end of the text
+sensitive("a") ⇒ "a"
+issensitive(sensitive("a")) ⇒ true
+issensitive("a") ⇒ false
+issensitive("a${sensitive("a")}") ⇒ true
+issensitive([sensitive("a")]) ⇒ false
+issensitive(nonsensitive(sensitive("a"))) ⇒ false
+issensitive(upper(sensitive("a"))) ⇒ true
+nonsensitive("a") ⇒ "a"
+sensitive(later) ⇒ unknown(string)

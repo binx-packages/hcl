@@ -1,0 +1,85 @@
+/*
+  Numbers as texts: reading them, and calculating with them.
+*/
+
+import values.{numbers}
+
+let THIRD = "0.33333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333335"
+
+fn test_a_number_has_one_text() {
+  let cases = [
+    ["0", "0"],
+    ["-0", "0"],
+    ["0.000", "0"],
+    ["007", "7"],
+    ["1.10", "1.1"],
+    ["-5.250", "-5.25"],
+    ["1e3", "1000"],
+    ["1.5E+3", "1500"],
+    ["2e-4", "0.0002"],
+    ["-25e-1", "-2.5"],
+    ["0.05e2", "5"],
+    ["0e999999999999", "0"],
+    ["123456789012345678901234567890", "123456789012345678901234567890"],
+  ]
+  for c in cases {
+    assert_eq(numbers.read(c[0]), c[1])
+  }
+}
+
+fn test_what_is_no_number() {
+  for text in ["", "-", ".", "1.", ".5", "+1", "1e", "1e+", "1ex", "0x10", "1 ", "1.2.3", "Laval", "1e10001", "1e-10001", "1e99999999999"] {
+    assert_eq(numbers.read(text), none)
+  }
+}
+
+fn test_too_many_digits_are_rounded() {
+  let long = numbers.read("0.{"3".repeat(400)}") ?? ""
+  assert_eq(long.len(), 157)
+  assert(long.starts_with("0.3333333333"))
+  let whole = "7".repeat(400)
+  assert_eq(numbers.read(whole), whole)
+}
+
+fn test_calculating() {
+  assert_eq(numbers.add("0.1", "0.2"), "0.3")
+  assert_eq(numbers.add("99999999999999999999.5", "0.5"), "100000000000000000000")
+  assert_eq(numbers.add("5.25", "-5.25"), "0")
+  assert_eq(numbers.subtract("1", "0.001"), "0.999")
+  assert_eq(numbers.multiply("5.25", "1.14975"), "6.0361875")
+  assert_eq(numbers.multiply("123456789012345678901234567890", "-2"), "-246913578024691357802469135780")
+  assert_eq(numbers.multiply("0", "123456789012345678901234567890"), "0")
+  assert_eq(numbers.divide("10", "4"), "2.5")
+  assert_eq(numbers.divide("1", "3"), THIRD)
+  assert_eq(numbers.multiply(THIRD, "3"), "1")
+  assert_eq(numbers.add(THIRD, THIRD) ?? "", "0.{"6".repeat(153)}7")
+  assert_eq(numbers.divide("1", "0"), none)
+  assert_eq(numbers.divide("123456789012345678901234567890", "10"), "12345678901234567890123456789")
+  assert_eq(numbers.remainder("7.5", "2"), "1.5")
+  assert_eq(numbers.remainder("-7", "3"), "-1")
+  assert_eq(numbers.remainder("7", "0"), none)
+}
+
+fn test_comparing_and_rounding() {
+  assert(numbers.compare("2", "10") < 0)
+  assert(numbers.compare("-2", "-10") > 0)
+  assert(numbers.compare("-2", "1") < 0)
+  assert(numbers.compare("2", "-1") > 0)
+  assert(numbers.compare("0.5", "0.05") > 0)
+  assert_eq(numbers.compare("1.5", "1.5"), 0)
+  assert_eq(numbers.floor("1.5"), "1")
+  assert_eq(numbers.floor("-1.5"), "-2")
+  assert_eq(numbers.ceil("1.5"), "2")
+  assert_eq(numbers.ceil("-0.5"), "0")
+  assert_eq(numbers.ceil("7"), "7")
+}
+
+fn test_whole_numbers_that_grow() {
+  let most = 9_223_372_036_854_775_807
+  assert_eq(numbers.add_whole(most, 0), most)
+  assert_eq(numbers.add_whole(most, 1), none)
+  assert_eq(numbers.add_whole(-most, -5), none)
+  assert_eq(numbers.multiply_whole(4_000_000_000, 2), 8_000_000_000)
+  assert_eq(numbers.multiply_whole(4_000_000_000, -2_000_000_000), -8_000_000_000_000_000_000)
+  assert_eq(numbers.multiply_whole(4_000_000_000, 4_000_000_000), none)
+}

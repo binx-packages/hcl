@@ -1,0 +1,84 @@
+/*
+  Which letters make a name: those of any language, digits, `_` and `-` (Unicode's
+  UAX #31, with the dash that HCL adds).
+*/
+
+import text
+
+fn is_digit(c: Int) -> Bool {
+  c >= 48 and c <= 57
+}
+
+private fn is_letter(c: Int) -> Bool {
+  c >= 97 and c <= 122 or c >= 65 and c <= 90 or c == 95
+}
+
+// Whether a name starts at this place.
+fn is_name_start(s: String, at: Int) -> Bool {
+  if at >= s.len() {
+    return false
+  }
+  let c = s.byte(at)
+  is_letter(c) or c >= 128 and starts(text.code_point_at(s, at))
+}
+
+// Where the name that starts at `from` ends, or `from` when none does.
+fn name_end(s: String, from: Int) -> Int {
+  if not is_name_start(s, from) {
+    return from
+  }
+  var i = from
+  let n = s.len()
+  while i < n {
+    let c = s.byte(i)
+    if is_letter(c) or is_digit(c) or c == 45 {
+      i++
+    } else if c >= 128 and goes_on(text.code_point_at(s, i)) {
+      i = text.next_code_point(s, i)
+    } else {
+      break
+    }
+  }
+  i
+}
+
+// Whether the whole text is a name.
+fn is_name(s: String) -> Bool {
+  s != "" and name_end(s, 0) == s.len()
+}
+
+// Whether a word stands at this place. A `slice` could cut a letter in half.
+fn has_at(s: String, at: Int, word: String) -> Bool {
+  if at + word.len() > s.len() {
+    return false
+  }
+  for i in 0..word.len() {
+    if s.byte(at + i) != word.byte(i) {
+      return false
+    }
+  }
+  true
+}
+
+// The nearest place at or before `at` where a letter starts.
+fn letter_start(s: String, at: Int) -> Int {
+  var i = at
+  while i > 0 and i < s.len() and s.byte(i) & 192 == 128 {
+    i -= 1
+  }
+  i
+}
+
+private fn starts(letter: Int) -> Bool {
+  match text.category(letter) {
+    "Lu", "Ll", "Lt", "Lm", "Lo", "Nl" -> true
+    _ -> letter == 0x2118 or letter == 0x212E or letter == 0x309B or letter == 0x309C
+  }
+}
+
+private fn goes_on(letter: Int) -> Bool {
+  match text.category(letter) {
+    "Mn", "Mc", "Nd", "Pc" -> true
+    _ -> starts(letter) or letter == 0xB7 or letter == 0x387 or letter >= 0x1369 and letter <= 0x1371 or letter == 0x19DA
+  }
+}

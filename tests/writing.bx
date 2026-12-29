@@ -1,0 +1,125 @@
+/*
+  Values and files that are written in many ways. What comes out is in
+  tests/data/writing.txt.
+*/
+
+import hcl
+
+type Cafe {
+  name: String
+  seats: Int
+  tags: List[String] = []
+  note: String? = none
+}
+
+type City {
+  city: String
+  taxes: Float
+  notes: String
+  hours: Map[String, String]
+  cafe: List[Cafe]
+  zones: Map[String, Cafe]
+}
+
+type Maybe {
+  a: Int? = none
+}
+
+let CITY = City("Montreal", 14.975, "Closed on\n  Monday\n", {"monday": "9-5", "for": "x", "a b": "$\{x}"}, [Cafe("plateau", 24, ["old", "nice"], "good"), Cafe("laval", 8)], {"n": Cafe("north", 1)})
+
+let MAIN = """
+# Comments are lost: JSON has none.
+a = "x$\{var.b}y\\n"
+b = var.x ? 1 : 2
+c = "%\{ if a }x%\{ else }y%\{ endif }%\{ if a }x%\{ endif }%\{~ for k, v in m ~} $\{k} %\{ endfor }"
+d = \{ x = 1, (y) = "z$$\{" , "q" = [1, 2.50, null], "$\{z}" = true, e = \{} }
+n = -5
+m = -x
+o = "$\{x}"
+p = - (5)
+
+cafe "plateau" \{
+  seats = 1
+}
+cafe "laval" \{
+}
+host "web" "a" \{}
+host "web" "b" \{}
+host "db" "a" \{}
+rule \{
+ p = 1
+}
+rule \{
+ p = <<-EOT
+   hi $\{x}
+     there
+ EOT
+}
+only \{}
+"""
+
+type Case {
+  name: String
+  made: String!
+}
+
+fn all() -> List[Case]! {
+  let as_blocks = {"cafe": hcl.AsBlocks(["name"]), "zones": hcl.AsBlocks([], 1)}
+  let long = "a very long name of a street in the city".split(" ")
+  [
+    Case("one of your types", hcl.encode(CITY)),
+    Case("with blocks", hcl.encode_with(CITY, hcl.Writing(blocks: as_blocks))),
+    Case("with blocks and four spaces", hcl.encode_with(CITY, hcl.Writing(blocks: as_blocks, indent: 4))),
+    Case("without spaces", hcl.encode_with(CITY, hcl.Writing(blocks: as_blocks, indent: 0))),
+    Case("without long texts, with templates", hcl.encode_with(CITY, hcl.Writing(long_texts: false, templates: true))),
+    Case("a Map", hcl.encode({"b": 2, "a": 1})),
+    Case("a Map with blocks", hcl.encode_with({"host": {"web": {"a": {"x": 1}, "b": {"x": 2}}}}, hcl.Writing(blocks: {"host": hcl.AsBlocks([], 2)}))),
+    Case("nothing", hcl.encode(Maybe())),
+    Case("a long list", hcl.encode({"words": long})),
+    Case("a list in a list", hcl.encode({"words": [long, long]})),
+    Case("a narrow list", hcl.encode_with({"words": [1, 2, 3]}, hcl.Writing(width: 5))),
+    Case("objects in a list", hcl.encode({"cafes": [{"a": 1}, {"a": 2}]})),
+    Case("empty ones in lists", hcl.encode({"cafes": [[{"a": [0]}], []]})),
+    Case("a long text with every line indented", hcl.encode({"t": "  a\n  b\n"})),
+    Case("a long text with the closing word in it", hcl.encode({"t": "EOT\nEOT_\n"})),
+    Case("a long text with an empty line", hcl.encode({"t": "a\n\nb $\{c} %\{d}\n"})),
+    Case("the same as a template", hcl.encode_with({"t": "a\n\nb $\{c}\n"}, hcl.Writing(templates: true))),
+    Case("a text with a letter that nobody sees", hcl.encode({"t": "a\u{0}\n", "u": "\u{200b}b\u{a0}c\n", "v": "\u{1f600}\u{e0001}é", "w": "\t\r\"\\\n$\{ %\{ $ %"})),
+
+    // Mistakes.
+    Case("a number", hcl.encode(5)),
+    Case("a bad name", hcl.encode({"a b": 1})),
+    Case("a bad name of a block", hcl.encode_with({"a b": {"x": 1}}, hcl.Writing(blocks: {"a b": hcl.AsBlocks()}))),
+    Case("a block that is a list of numbers", hcl.encode_with({"cafe": [1, 2]}, hcl.Writing(blocks: {"cafe": hcl.AsBlocks()}))),
+    Case("a field that is no block", hcl.encode_with({"cafe": 1}, hcl.Writing(blocks: {"cafe": hcl.AsBlocks()}))),
+    Case("a label that isn't there", hcl.encode_with(CITY, hcl.Writing(blocks: {"cafe": hcl.AsBlocks(["nosuch"])}))),
+    Case("a label that is no text", hcl.encode_with(CITY, hcl.Writing(blocks: {"cafe": hcl.AsBlocks(["seats"])}))),
+    Case("a block in a block with a bad name", hcl.encode_with({"cafe": {"a b": 1}}, hcl.Writing(blocks: {"cafe": hcl.AsBlocks()}))),
+
+    // One value.
+    Case("write_value", hcl.write_value([1, 2])),
+    Case("write_value of an object", hcl.write_value({"a b": 1, "c": 2})),
+
+    // As JSON.
+    Case("to_json", hcl.to_json(MAIN)),
+    Case("to_json of nothing", hcl.to_json("")),
+    Case("to_json of a mistake", hcl.to_json("a = ")),
+    Case("to_json with a name twice", hcl.to_json("a = 1\na \{\n}\n")),
+    Case("to_json with other labels", hcl.to_json("a \"b\" \{\n}\na \{\n}\n")),
+    Case("to_json with a mistake inside", hcl.to_json("x \{\n a = 1\n a \{\n }\n}\n")),
+    Case("to_json with a mistake in a list", hcl.to_json("x \{\n}\nx \{\n a = 1\n a \{\n }\n}\n")),
+    Case("to_json with a mistake behind a label", hcl.to_json("x \"b\" \{\n a = 1\n a \{\n }\n}\n")),
+  ]
+}
+
+fn whole() -> String! {
+  var out: List[String] = []
+  for c in all()? {
+    let said = match c.made {
+      ok(text) -> text
+      err(e) -> "error: {e.message}\n"
+    }
+    out.push("## {c.name}\n{said}")
+  }
+  out.join("\n")
+}

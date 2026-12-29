@@ -1,0 +1,450 @@
+/*
+  Values and types of a program as HCL.
+*/
+
+import syntax.json_text.{JsonReader}
+import syntax.letters.{is_name}
+import syntax.parser.{letter_end}
+import syntax.tree.{Node}
+import text
+import values.value.{Value}
+import writing.layout.{laid_out_piece}
+
+// How a field is written as blocks. `AsBlocks()` for `cafe \{ ... }`.
+type AsBlocks {
+  // The fields that become labels: ["name"] for `cafe "plateau" \{ ... }`.
+  labels: List[String] = []
+
+  // For a Map: how many of its levels are labels. `\{"plateau": ...}` with 1 is
+  // `cafe "plateau" \{ ... }`.
+  by_key: Int = 0
+}
+
+type Writing {
+  // How many spaces each level gets.
+  indent: Int = 2
+
+  // Which fields are blocks, by name, wherever they stand. The others are attributes.
+  blocks: Map[String, AsBlocks] = {}
+
+  // A list that is longer than this gets a line for each item.
+  width: Int = 80
+
+  // Texts of many lines are written as `<<-EOT`, not with `\n` in quotes.
+  long_texts: Bool = true
+
+  // `$\{` in a text of the program stays a template. Without this it's only a text, so
+  // nobody can bring an expression into the file.
+  templates: Bool = false
+}
+
+// How much room there is for a value.
+enum Room {
+  // Nothing follows on its line, so `<<-EOT` can stand there.
+  Alone
+
+  // A comma or a comment follows.
+  Before
+
+  // It's in the middle of a line, which must stay one.
+  Between
+}
+
+type Writer {
+  how: Writing
+
+  // Whether all of it stays on one line.
+  private flat: Bool = false
+  private parts: List[String] = []
+
+  // Whether something stands before the next block, for the empty line.
+  private some: Bool = false
+
+  private var fn put(self, s: String) {
+    self.parts.push(s)
+  }
+
+  // Attributes first, then the blocks, with an empty line between them.
+  private var fn body(self, node: Node, hidden: List[String], level: Int) -> ! {
+    match node {
+      Pairs(_, keys, items) -> {
+        self.some = false
+        for i in 0..keys.len() {
+          let name = name_of(keys[i])
+          if self.is_block(name, items[i]) or hidden.contains(name) or is_null(items[i]) {
+            continue
+          }
+          if not is_name(name) {
+            return Invalid("`{name}` can't be the name of an attribute: a name has letters, digits, `_` and `-`")
+          }
+          self.put("{name} = ")
+          self.value(items[i], level, true)
+          self.put("\n")
+          self.some = true
+        }
+        for i in 0..keys.len() {
+          let name = name_of(keys[i])
+          if self.is_block(name, items[i]) and not hidden.contains(name) {
+            self.blocks(name, items[i], self.how.blocks[name] ?? AsBlocks(), [], level)?
+          }
+        }
+      }
+      _ -> return Invalid("a body has names: give one of your types, or a Map")
+    }
+  }
+
+  private fn is_block(self, name: String, node: Node) -> Bool {
+    if not self.how.blocks.has(name) {
+      return false
+    }
+    match node {
+      Pairs(_, _, _), Items(_, _) -> true
+      _ -> false
+    }
+  }
+
+  // All blocks of a field.
+  private var fn blocks(self, kind: String, node: Node, how: AsBlocks, labels: List[String], level: Int) -> ! {
+    match node {
+      Items(_, items) -> {
+        for item in items {
+          self.blocks(kind, item, how, labels, level)?
+        }
+        return
+      }
+      Pairs(_, keys, items) -> {
+        if labels.len() < how.by_key {
+          for i in 0..keys.len() {
+            var more = labels
+            more.push(name_of(keys[i]))
+            self.blocks(kind, items[i], how, more, level)?
+          }
+          return
+        }
+      }
+      _ -> return Invalid("`{kind}` is a block, so it needs fields")
+    }
+
+    if not is_name(kind) {
+      return Invalid("`{kind}` can't be the name of a block: a name has letters, digits, `_` and `-`")
+    }
+    self.put(self.some ? "\n{kind}" : kind)
+    for label in labels {
+      self.put(" {quoted_text(label, false)}")
+    }
+    for field in how.labels {
+      match label_in(node, field) {
+        some(label) -> self.put(" {quoted_text(label, false)}")
+        none -> return Invalid("a block `{kind}` needs `{field}` for its label, and it must be a text")
+      }
+    }
+    self.put(" \{")
+    let place = self.parts.len()
+    self.put("\n")
+    self.body(node, how.labels, level + 1)?
+    if self.parts.len() == place + 1 {
+      self.parts[place] = ""
+    }
+    self.put("}\n")
+    self.some = true
+  }
+
+  // `alone`: whether nothing follows on the line, so that `<<-EOT` can stand here.
+  var fn value(self, node: Node, level: Int, alone: Bool) {
+    match node {
+      Json(_, s) -> self.text(s, level, alone)
+      Items(_, items) -> self.list(items, level)
+      Pairs(_, keys, items) -> {
+        if keys.len() == 0 {
+          self.put("\{}")
+          return
+        }
+        if self.flat {
+          self.on_a_line(keys, items)
+          return
+        }
+        self.put("\{\n")
+        for i in 0..keys.len() {
+          self.put(key_text(name_of(keys[i]), self.how.templates))
+          self.put(" = ")
+          self.value(items[i], level + 1, true)
+          self.put("\n")
+        }
+        self.put("}")
+      }
+      Literal(_, v) -> self.put(v.text() ?? plain(v))
+      _ -> {}
+    }
+  }
+
+  // `\{ latte = 5.25, tea = 3 }`
+  private var fn on_a_line(self, keys: List[Node], items: List[Node]) {
+    for i in 0..keys.len() {
+      self.put(i == 0 ? "\{ " : ", ")
+      self.put(key_text(name_of(keys[i]), self.how.templates))
+      self.put(" = ")
+      self.value(items[i], 0, false)
+    }
+    self.put(" }")
+  }
+
+  private var fn list(self, items: List[Node], level: Int) {
+    let from = self.parts.len()
+    var lines = false
+    var commas: List[Int] = []
+    self.put("[")
+    for i in 0..items.len() {
+      commas.push(self.parts.len())
+      self.put(i > 0 ? ", " : "")
+      self.value(items[i], level + 1, false)
+      lines = lines or has_lines(items[i])
+    }
+    self.put("]")
+
+    // Too long for a line, or with objects: then each has its own.
+    var size = self.how.indent * level
+    for i in from..self.parts.len() {
+      size += self.parts[i].len()
+    }
+    if self.flat or items.len() == 0 or size <= self.how.width and not lines {
+      return
+    }
+    // Only the commas change. Writing the items again would take twice as long for each
+    // list in a list.
+    for i in 0..commas.len() {
+      self.parts[commas[i]] = i > 0 ? ",\n" : "\n"
+    }
+    self.parts[self.parts.len() - 1] = ",\n]"
+  }
+
+  private var fn text(self, s: String, level: Int, alone: Bool) {
+    if alone and self.how.long_texts and s.ends_with("\n") and s.len() > 1 and can_be_long(s) {
+      self.long_text(s, level)
+    } else {
+      self.put(quoted_text(s, self.how.templates))
+    }
+  }
+
+  /*
+    `<<-EOT` takes the indentation of its least indented line away from all, so one that
+    stands at the start keeps every line as it is. Without such a line it's `<<EOT`.
+  */
+  private var fn long_text(self, s: String, level: Int) {
+    var flush = false
+    var word = "EOT"
+    let lines = s.slice(0, s.len() - 1).split("\n")
+    for line in lines {
+      flush = flush or line.trim() != "" and line.byte(0) != 32 and line.byte(0) != 9
+    }
+    while is_line(lines, word) {
+      word += "_"
+    }
+
+    let before = flush ? " ".repeat(self.how.indent * (level + 1)) : ""
+    self.put("<<{flush ? "-" : ""}{word}\n")
+    for line in lines {
+      self.put(line.trim() == "" ? "" : before)
+      self.put(self.how.templates ? line : escaped_parts(line))
+      self.put("\n")
+    }
+    self.put(flush ? " ".repeat(self.how.indent * level) : "")
+    self.put(word)
+  }
+
+  fn done(self) -> String {
+    self.parts.join("")
+  }
+
+  // The body of a file.
+  var fn file(self, node: Node) -> ! {
+    self.body(node, [], 0)?
+  }
+}
+
+private fn is_line(lines: List[String], word: String) -> Bool {
+  for line in lines {
+    if line.trim() == word {
+      return true
+    }
+  }
+  false
+}
+
+// Whether a text can stand without quotes: with letters that can be seen, only.
+private fn can_be_long(s: String) -> Bool {
+  var i = 0
+  while i < s.len() {
+    let c = s.byte(i)
+    if c < 32 and c != 10 and c != 9 or c == 127 or c >= 128 and not is_seen(text.code_point_at(s, i)) {
+      return false
+    }
+    i = c < 128 ? i + 1 : letter_end(s, i)
+  }
+  true
+}
+
+// Objects never stand on one line.
+private fn has_lines(node: Node) -> Bool {
+  match node {
+    Pairs(_, keys, _) -> keys.len() > 0
+    Items(_, items) -> {
+      for item in items {
+        if has_lines(item) {
+          return true
+        }
+      }
+      false
+    }
+    _ -> false
+  }
+}
+
+private fn is_null(node: Node) -> Bool {
+  match node {
+    Literal(_, v) -> v.is_null()
+    _ -> false
+  }
+}
+
+private fn name_of(key: Node) -> String {
+  match key {
+    Json(_, name) -> name
+    _ -> ""
+  }
+}
+
+private fn label_in(node: Node, field: String) -> String? {
+  match node {
+    Pairs(_, keys, items) -> {
+      for i in 0..keys.len() {
+        if name_of(keys[i]) == field {
+          return match items[i] {
+            Json(_, s) -> s
+            _ -> none
+          }
+        }
+      }
+      none
+    }
+    _ -> none
+  }
+}
+
+private fn plain(v: Value) -> String {
+  match v {
+    Bool(on) -> on ? "true" : "false"
+    _ -> v.digits() ?? "null"
+  }
+}
+
+// ================================================================ texts
+
+// A key of an object. `for` would start a `for`.
+fn key_text(name: String, templates: Bool) -> String {
+  is_name(name) and name != "for" ? name : quoted_text(name, templates)
+}
+
+// A text in quotes, with `templates` for one that may have `$\{}` in it.
+fn quoted_text(s: String, templates: Bool) -> String {
+  var parts = ["\""]
+  var from = 0
+  var i = 0
+  while i < s.len() {
+    let c = s.byte(i)
+    let next = c < 128 ? i + 1 : letter_end(s, i)
+    let made = match c {
+      34 -> "\\\""
+      92 -> "\\\\"
+      10 -> "\\n"
+      13 -> "\\r"
+      9 -> "\\t"
+      36, 37 -> not templates and next < s.len() and s.byte(next) == 123 ? (c == 36 ? "$$" : "%%") : ""
+      _ -> c < 32 or c == 127 or c >= 128 and not is_seen(text.code_point_at(s, i)) ? numbered(text.code_point_at(s, i)) : ""
+    }
+    if made != "" {
+      parts.push(s.slice(from, i))
+      parts.push(made)
+      from = next
+    }
+    i = next
+  }
+  parts.push(s.slice(from, s.len()))
+  parts.push("\"")
+  parts.join("")
+}
+
+private fn escaped_parts(s: String) -> String {
+  s.replace("$\{", "$$\{").replace("%\{", "%%\{")
+}
+
+private fn is_seen(letter: Int) -> Bool {
+  match text.category(letter) {
+    "Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp" -> false
+    _ -> letter == 32 or text.category(letter) != "Zs"
+  }
+}
+
+// `\u00a0`, or `\U0001f600`
+private fn numbered(letter: Int) -> String {
+  var digits: List[String] = []
+  let count = letter > 0xFFFF ? 8 : 4
+  for i in 0..count {
+    let digit = letter >> (count - 1 - i) * 4 & 15
+    digits.push("0123456789abcdef".slice(digit, digit + 1))
+  }
+  "\\{count == 8 ? "U" : "u"}{digits.join("")}"
+}
+
+// ================================================================ the whole
+
+// A program's value as a file. `given` is its JSON.
+fn encoded(given: String, how: Writing) -> String! {
+  var writer = Writer(how)
+  writer.file(node_of_json(given)?)?
+  laid_out_piece(writer.done(), how.indent, 0)
+}
+
+// One value, to stand behind something in a line with `base` spaces before it.
+fn written(node: Node, how: Writing, base: Int, room: Room) -> String {
+  var writer = Writer(how, flat: room == Between)
+  writer.value(node, base / (how.indent > 0 ? how.indent : 1), room == Alone)
+  laid_out_piece(writer.done(), how.indent, base)
+}
+
+fn node_of_json(given: String) -> Node! {
+  var reader = JsonReader(given, 1000)
+  reader.whole()
+}
+
+// A value of this package as a node.
+fn node_from(v: Value) -> Node {
+  match v {
+    Text(s) -> tree.Json(0, s)
+    Object(fields) -> pairs_from(fields)
+    Mapped(_, fields) -> pairs_from(fields)
+    Marked(inside, _) -> node_from(inside)
+    Tuple(items) -> items_from(items)
+    Listed(_, items) -> items_from(items)
+    SetOf(_, items) -> items_from(items)
+    Unknown(_) -> tree.Literal(0, value.NOTHING)
+    _ -> tree.Literal(0, v)
+  }
+}
+
+private fn pairs_from(fields: value.Fields) -> Node {
+  var keys: List[Node] = []
+  var items: List[Node] = []
+  for i in 0..fields.len() {
+    keys.push(tree.Json(0, fields.names[i]))
+    items.push(node_from(fields.values[i]))
+  }
+  tree.Pairs(0, keys, items)
+}
+
+private fn items_from(all: List[Value]) -> Node {
+  var items: List[Node] = []
+  for v in all {
+    items.push(node_from(v))
+  }
+  tree.Items(0, items)
+}

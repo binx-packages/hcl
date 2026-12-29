@@ -1,0 +1,154 @@
+/*
+  The functions that calculate.
+*/
+
+import bignum
+import functions.asked.{Asked, wrong}
+import math
+import values.numbers as exact
+import values.convert.{converted}
+import values.value.{Value, number_of, read_number}
+
+private fn plain(found: String?) -> Value! {
+  match found {
+    some(digits) -> number_of(digits)
+    none -> return Invalid("the answer is too large a number")
+  }
+}
+
+fn abs(a: Asked) -> Value {
+  let digits = a.digits(0)
+  number_of(digits.starts_with("-") ? exact.negative(digits) : digits)
+}
+
+fn ceil(a: Asked) -> Value! {
+  plain(exact.ceil(a.digits(0)))
+}
+
+fn floor(a: Asked) -> Value! {
+  plain(exact.floor(a.digits(0)))
+}
+
+// Without what comes after the point.
+fn int(a: Asked) -> Value {
+  number_of(exact.cut(a.digits(0)))
+}
+
+fn signum(a: Asked) -> Value {
+  let digits = a.digits(0)
+  value.Whole(digits == "0" ? 0 : digits.starts_with("-") ? -1 : 1)
+}
+
+// The largest of the arguments, or with -1 the smallest.
+fn furthest(a: Asked, way: Int) -> Value! {
+  if a.len() == 0 {
+    return Invalid("at least one number is required: a list goes in with `...` after it")
+  }
+  var best = a.digits(0)
+  for i in 1..a.len() {
+    if exact.compare(a.digits(i), best) * way > 0 {
+      best = a.digits(i)
+    }
+  }
+  number_of(best)
+}
+
+fn sum(a: Asked) -> Value! {
+  let items = a.list(0)
+  if items.len() == 0 {
+    return wrong(0, "an empty list has no sum")
+  }
+  var total = "0"
+  for item in items {
+    let number = converted(item, value.NumberType) catch e {
+      return wrong(0, e.message)
+    }
+    let digits = match number.digits() {
+      some(digits) -> digits
+      none -> return wrong(0, "a list with null in it has no sum")
+    }
+    total = match exact.add(total, digits) {
+      some(more) -> more
+      none -> return Invalid("the answer is too large a number")
+    }
+  }
+  number_of(total)
+}
+
+// Powers and logarithms have about 16 digits right, as in any other program.
+private fn floating(x: Float) -> Value! {
+  match read_number("{x}") {
+    some(v) -> v
+    none -> return Invalid("there's no such number")
+  }
+}
+
+fn pow(a: Asked) -> Value! {
+  let base = a.digits(0)
+
+  // A whole number that isn't large stays exact: 2 to the 64th.
+  match a.values[1].int() {
+    some(n) -> {
+      if n >= 0 and n <= 4096 and base.len() * n < 2000 {
+        var out = "1"
+        for _ in 0..n {
+          out = exact.multiply(out, base) ?? out
+        }
+        return number_of(out)
+      }
+    }
+    none -> {}
+  }
+  floating(math.pow(a.values[0].float() ?? 0.0, a.values[1].float() ?? 0.0))
+}
+
+fn log(a: Asked) -> Value! {
+  let x = a.values[0].float() ?? 0.0
+  let base = a.values[1].float() ?? 0.0
+  if x <= 0.0 {
+    return wrong(0, "only a number above 0 has a logarithm")
+  }
+  if base <= 0.0 or base == 1.0 {
+    return wrong(1, "the base is above 0, and not 1")
+  }
+  floating(math.ln(x) / math.ln(base))
+}
+
+// `parseint("ff", 16)`
+fn parse_int(a: Asked) -> Value! {
+  let base = a.whole(1, 2, 62)
+  let digits = match a.values[0] {
+    Text(s) -> s
+    Whole(n) -> "{n}"
+    _ -> return wrong(0, "a string is required, and this is {a.values[0].kind().described()}")
+  }
+  let bare = digits.starts_with("-") or digits.starts_with("+") ? digits.slice(1, digits.len()) : digits
+  let problem = wrong(0, "this isn't a whole number in base {base}")
+  if bare == "" {
+    return problem
+  }
+
+  // The digits are 0-9, a-z and A-Z, which up to 36 mean the same.
+  // Whatever the base, one digit after the other: 2,000 of them take a moment.
+  if bare.len() > 2000 {
+    return wrong(0, "this number is too large")
+  }
+  var number = bignum.of(0)
+  for i in 0..bare.len() {
+    let c = bare.byte(i)
+    let digit = if c >= 48 and c <= 57 {
+      c - 48
+    } else if c >= 97 and c <= 122 {
+      c - 87
+    } else if c >= 65 and c <= 90 {
+      base <= 36 ? c - 55 : c - 29
+    } else {
+      99
+    }
+    if digit >= base {
+      return problem
+    }
+    number = number.multiply(base).add(digit)
+  }
+  number_of(digits.starts_with("-") ? exact.negative(number.text()) : number.text())
+}

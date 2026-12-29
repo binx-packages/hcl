@@ -1,0 +1,441 @@
+/*
+  An expression of a file: what it gives, and what can be said of it without that.
+*/
+
+import evaluating.evaluator
+import evaluating.scope.{Scope, allowed}
+import syntax.parser.{Limits, Parser, fault_of}
+import syntax.source.{Fault, Source, failure, from_of, place_of, to_of}
+import syntax.tree.{Node, Operator, parts_of, piece_of}
+import types.constraint.{type_of}
+import values.value.{Type, Value}
+
+// A piece of a file: from a line and column, both from 1, up to another.
+type Span {
+  file: String
+  line: Int
+  column: Int
+  end_line: Int
+  end_column: Int
+
+  // The same in bytes, from 0.
+  from: Int
+  to: Int
+
+  // "main.tf, line 3, column 10"
+  fn text(self) -> String {
+    "{self.file == "" ? "" : self.file + ", "}line {self.line}, column {self.column}"
+  }
+}
+
+fn span_of(from: Source, piece: Int) -> Span {
+  let start = place_of(from.text, from_of(piece))
+  let end = place_of(from.text, to_of(piece))
+  Span(from.name, start.line, start.column, end.line, end.column, from_of(piece), to_of(piece))
+}
+
+// What an expression is, from its outside.
+enum ExpressionKind {
+  // `5`, `true`, `null`, "Laval"
+  LiteralKind = "literal"
+
+  // "Hello $\{name}", also as a long text
+  TemplateKind = "template"
+  VariableKind = "variable"
+
+  // `cafe.name`, `cafe["name"]` and `cafes[*].name`
+  AttributeKind = "attribute"
+  IndexKind = "index"
+  SplatKind = "splat"
+
+  // `[1, 2]`, `\{a = 1}`, and those with `for`
+  ListKind = "list"
+  ObjectKind = "object"
+  ForListKind = "for_list"
+  ForObjectKind = "for_object"
+
+  // `a ? b : c`
+  ChoiceKind = "choice"
+
+  // `a + b`: see `operator()`; `!a`, `-a`
+  CalculationKind = "calculation"
+  NotKind = "not"
+  NegativeKind = "negative"
+  CallKind = "call"
+  ParensKind = "parens"
+}
+
+type Expression {
+  private source: Source
+  private node: Node
+
+  // What a `dynamic` block gives to what is in it.
+  private given: Map[String, Value] = {}
+
+  // Its value, when it needs no variables and no functions.
+  fn value(self) -> Value! {
+    self.result(Scope(), false)
+  }
+
+  // Its value, with these variables and functions.
+  fn evaluate(self, scope: Scope) -> Value! {
+    self.result(scope, true)
+  }
+
+  private fn result(self, scope: Scope, templates: Bool) -> Value! {
+    let rules = allowed(scope)
+    var working = evaluator.Evaluator(rules, self.source, rules.work, templates, given: self.given)
+    working.whole(self.node) catch e {
+      return failure(self.source, fault_of(e))
+    }
+  }
+
+  // How it's written.
+  fn text(self) -> String {
+    let piece = piece_of(self.node)
+    self.source.text.slice(from_of(piece), to_of(piece))
+  }
+
+  fn span(self) -> Span {
+    span_of(self.source, piece_of(self.node))
+  }
+
+  // A failure about this expression, for a program that finds something wrong with it.
+  fn refuse(self, message: String) -> Error {
+    failure(self.source, Fault(piece_of(self.node), message))
+  }
+
+  // ============================================================== without a value
+
+  fn kind(self) -> ExpressionKind {
+    match self.node {
+      Literal(_, _), Key(_, _) -> LiteralKind
+      Json(_, s) -> s.contains("$\{") or s.contains("%\{") ? TemplateKind : LiteralKind
+      Template(_, _), Wrap(_, _), TextIf(_, _, _, _), TextFor(_, _, _, _) -> TemplateKind
+      Variable(_, _), Local(_, _, _) -> VariableKind
+      Pick(_, _, _) -> AttributeKind
+      Index(_, _, _) -> IndexKind
+      Splat(_, _, _) -> SplatKind
+      Items(_, _) -> ListKind
+      Pairs(_, _, _) -> ObjectKind
+      ForItems(_, _, _, _, _) -> ForListKind
+      ForPairs(_, _, _, _, _, _, _) -> ForObjectKind
+      Choose(_, _, _, _) -> ChoiceKind
+      Binary(_, _, _, _) -> CalculationKind
+      Not(_, _) -> NotKind
+      Negative(_, _) -> NegativeKind
+      Call(_, _, _, _) -> CallKind
+      Parens(_, _), Unclear(_, _) -> ParensKind
+    }
+  }
+
+  // The expressions right in it, in the order of the file: `a` and `b` of `a + b`. To go
+  // through a whole one, ask each part for its parts.
+  fn parts(self) -> List[Expression] {
+    var out: List[Expression] = []
+    for node in parts_of(self.node) {
+      out.push(self.part(node))
+    }
+    out
+  }
+
+  // The `+` of `a + b`, or `none` when it's something else.
+  fn operator(self) -> Operator? {
+    match self.node {
+      Binary(_, how, _, _) -> how
+      _ -> none
+    }
+  }
+
+  // The variables it uses, with the steps after them: `var.city`, `cafes[0].name`.
+  fn variables(self) -> List[Path] {
+    var finder = Finder(self.source)
+    finder.look(self.node)
+    var out: List[Path] = []
+    for path in finder.found {
+      if not self.given.has(path.root) {
+        out.push(path)
+      }
+    }
+    out
+  }
+
+  // The functions it calls, each name once.
+  fn functions(self) -> List[String] {
+    var finder = Finder(self.source)
+    finder.look(self.node)
+    finder.functions.keys()
+  }
+
+  // It, when it's only a variable with steps: `aws_instance.web.id`. For a reference, as
+  // in `depends_on = [aws_instance.web]`.
+  fn path(self) -> Path! {
+    match path_of(self.source, self.plain()?) {
+      some(path) -> path
+      none -> return self.refuse("here goes a name with steps, like `cafes.mile_end`")
+    }
+  }
+
+  // It, when it's one word: `type = string`.
+  fn keyword(self) -> String? {
+    let node = self.plain() catch _ {
+      return none
+    }
+    match node {
+      Variable(_, name) -> name
+      Literal(_, v) -> match v {
+        Bool(on) -> on ? "true" : "false"
+        Null(_) -> "null"
+        _ -> none
+      }
+      _ -> none
+    }
+  }
+
+  // The items of what is written in `[]`, each as an expression.
+  fn list(self) -> List[Expression]! {
+    match self.node {
+      Items(_, items) -> {
+        var out: List[Expression] = []
+        for item in items {
+          out.push(self.part(item))
+        }
+        out
+      }
+      Parens(_, of) -> self.part(of).list()
+      _ -> return self.refuse("here goes a list between `[` and `]`")
+    }
+  }
+
+  // The keys and values of what is written in `\{}`, each as an expression. A key without
+  // quotes is a `keyword`.
+  fn pairs(self) -> List[Pair]! {
+    match self.node {
+      Pairs(_, keys, items) -> {
+        var out: List[Pair] = []
+        for i in 0..keys.len() {
+          let key = match keys[i] {
+            Key(at, name) -> tree.Variable(at, name)
+            Unclear(_, of) -> of
+            _ -> keys[i]
+          }
+          out.push(Pair(self.part(key), self.part(items[i])))
+        }
+        out
+      }
+      Parens(_, of) -> self.part(of).pairs()
+      _ -> return self.refuse("here goes an object between `\{` and `}`")
+    }
+  }
+
+  // The function that it calls, and what that gets.
+  fn call(self) -> Call! {
+    match self.plain()? {
+      Call(_, name, given, spread) -> {
+        var out: List[Expression] = []
+        for node in given {
+          out.push(self.part(node))
+        }
+        Call(name, out, spread)
+      }
+      _ -> return self.refuse("here goes a call of a function, like `file(\"cafes.txt\")`")
+    }
+  }
+
+  // The type that it writes: `list(string)`.
+  fn type(self) -> Type! {
+    type_of(self.node) catch e {
+      return failure(self.source, fault_of(e))
+    }
+  }
+
+  private fn part(self, node: Node) -> Expression {
+    Expression(self.source, node, self.given)
+  }
+
+  // The expression, also when a JSON file has it as a text.
+  private fn plain(self) -> Node! {
+    match self.node {
+      Json(at, text) -> {
+        var parser = Parser(text, Limits(text.len(), 200, 1))
+        parser.only() catch e {
+          return failure(self.source, Fault(at, e.message))
+        }
+      }
+      Parens(_, of) -> self.part(of).plain()
+      _ -> self.node
+    }
+  }
+}
+
+type Pair {
+  key: Expression
+  value: Expression
+}
+
+type Call {
+  name: String
+  given: List[Expression]
+
+  // Whether the last one has `...` after it.
+  spread: Bool
+}
+
+// For the package: an expression of a tree that was read.
+fn expression_of(from: Source, node: Node, given: Map[String, Value]) -> Expression {
+  Expression(from, node, given)
+}
+
+fn with_values(e: Expression, given: Map[String, Value]) -> Expression {
+  var out = e
+  out.given = given
+  out
+}
+
+fn node_of(e: Expression) -> Node {
+  e.node
+}
+
+// ================================================================ paths
+
+// A step of a path: `.name`, or `[0]` and `["name"]`.
+enum Step {
+  Name(name: String)
+  At(key: Value)
+}
+
+/*
+  A variable and the steps after it: `cafes[0].name` has the root "cafes", and the steps
+  At(0) and Name("name").
+*/
+type Path {
+  root: String
+  steps: List[Step] = []
+  private source: Source = Source("", "")
+  private piece: Int = 0
+
+  fn span(self) -> Span {
+    span_of(self.source, self.piece)
+  }
+
+  // As it would be written: `cafes[0].name`.
+  fn text(self) -> String {
+    var out = self.root
+    for step in self.steps {
+      match step {
+        Name(name) -> out += ".{name}"
+        At(key) -> out += "[{key.digits() ?? quoted(key.text() ?? "")}]"
+      }
+    }
+    out
+  }
+}
+
+private fn quoted(s: String) -> String {
+  "\"{s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\""
+}
+
+private type Finder {
+  source: Source
+  found: List[Path] = []
+  functions: Map[String, Bool] = {}
+
+  var fn look(self, node: Node) {
+    match path_of(self.source, node) {
+      some(path) -> {
+        self.found.push(path)
+        return
+      }
+      none -> {}
+    }
+    match node {
+      Json(at, text) -> self.json(at, text)
+      Unclear(_, _) -> {}
+      _ -> {
+        match node {
+          Call(_, name, _, _) -> {
+            self.functions[name] = true
+          }
+          _ -> {}
+        }
+        for part in parts_of(node) {
+          self.look(part)
+        }
+      }
+    }
+  }
+
+  // A text of a JSON file can be a template. Its variables have the place of the text.
+  private var fn json(self, at: Int, text: String) {
+    if not text.contains("$\{") and not text.contains("%\{") {
+      return
+    }
+    let node = evaluator.read_template(text) catch _ {
+      return
+    }
+    var inside = Finder(Source("", text))
+    inside.look(node)
+    for path in inside.found {
+      self.found.push(Path(path.root, path.steps, self.source, at))
+    }
+    for name in inside.functions.keys() {
+      self.functions[name] = true
+    }
+  }
+}
+
+// A node that is a variable with steps that need no answer.
+fn path_of(from: Source, node: Node) -> Path? {
+  match node {
+    Variable(at, name) -> Path(name, [], from, at)
+    Pick(at, of, name) -> match path_of(from, of) {
+      some(path) -> longer(path, Name(name), at)
+      none -> none
+    }
+    Index(at, of, key) -> match key {
+      Literal(_, v) -> match path_of(from, of) {
+        some(path) -> longer(path, At(v), at)
+        none -> none
+      }
+      _ -> none
+    }
+    _ -> none
+  }
+}
+
+private fn longer(path: Path, step: Step, piece: Int) -> Path {
+  var out = path
+  out.steps.push(step)
+  out.piece = piece
+  out
+}
+
+// ================================================================ reading one
+
+fn read_expression(from: Source, limits: Limits) -> Expression! {
+  Expression(from, node_from(from, limits, fn(p) {
+    var parser = p
+    parser.only()
+  }))
+}
+
+// A whole text as a template: "Hello $\{name}" without the quotes.
+fn read_template(from: Source, limits: Limits) -> Expression! {
+  Expression(from, node_from(from, limits, fn(p) {
+    var parser = p
+    parser.whole_template()
+  }))
+}
+
+private fn node_from(from: Source, limits: Limits, read: fn(Parser) -> Node!) -> Node! {
+  if from.text.len() > limits.size {
+    return failure(from, Fault(0, "this text has {from.text.len()} bytes, more than {limits.size} (the setting `size`)"))
+  }
+  read(Parser(from.text, limits)) catch e {
+    return failure(from, fault_of(e))
+  }
+}
+
+fn source_of(e: Expression) -> Source {
+  e.source
+}

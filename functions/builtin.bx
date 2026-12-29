@@ -1,0 +1,250 @@
+/*
+  The usual functions: those that Terraform, Packer and Nomad files know, as far as they
+  need nothing but their arguments. A program chooses whether a file may use them.
+
+  To add one: a case here, its line in `signature`, and its line in functions/calling.bx.
+*/
+
+import functions.own.{Param, Signature}
+import values.value
+
+enum Builtin {
+  // Numbers
+  Abs = "abs"
+  Ceil = "ceil"
+  Floor = "floor"
+  Int = "int"
+  Log = "log"
+  Max = "max"
+  Min = "min"
+  ParseInt = "parseint"
+  Pow = "pow"
+  Signum = "signum"
+  Sum = "sum"
+
+  // Texts
+  Chomp = "chomp"
+  EndsWith = "endswith"
+  Format = "format"
+  FormatList = "formatlist"
+  Indent = "indent"
+  Join = "join"
+  Lower = "lower"
+  Regex = "regex"
+  RegexAll = "regexall"
+  RegexReplace = "regexreplace"
+  Replace = "replace"
+  Split = "split"
+  StartsWith = "startswith"
+  StrContains = "strcontains"
+  StrLen = "strlen"
+  StrRev = "strrev"
+  Substr = "substr"
+  TemplateString = "templatestring"
+  Title = "title"
+  Trim = "trim"
+  TrimPrefix = "trimprefix"
+  TrimSpace = "trimspace"
+  TrimSuffix = "trimsuffix"
+  Upper = "upper"
+
+  // Lists, sets, maps and objects
+  AllTrue = "alltrue"
+  AnyTrue = "anytrue"
+  ChunkList = "chunklist"
+  Coalesce = "coalesce"
+  CoalesceList = "coalescelist"
+  Compact = "compact"
+  Concat = "concat"
+  Contains = "contains"
+  Distinct = "distinct"
+  Element = "element"
+  Flatten = "flatten"
+  HasIndex = "hasindex"
+  Index = "index"
+  Keys = "keys"
+  Length = "length"
+  Lookup = "lookup"
+  MatchKeys = "matchkeys"
+  Merge = "merge"
+  One = "one"
+  Range = "range"
+  Reverse = "reverse"
+  SetHasElement = "sethaselement"
+  SetIntersection = "setintersection"
+  SetProduct = "setproduct"
+  SetSubtract = "setsubtract"
+  SetSymmetricDifference = "setsymmetricdifference"
+  SetUnion = "setunion"
+  Slice = "slice"
+  Sort = "sort"
+  Transpose = "transpose"
+  Values = "values"
+  ZipMap = "zipmap"
+
+  // Encodings and sums
+  Base64Decode = "base64decode"
+  Base64Encode = "base64encode"
+  Base64Gzip = "base64gzip"
+  Base64Sha256 = "base64sha256"
+  Base64Sha512 = "base64sha512"
+  CsvDecode = "csvdecode"
+  JsonDecode = "jsondecode"
+  JsonEncode = "jsonencode"
+  Md5 = "md5"
+  Sha1 = "sha1"
+  Sha256 = "sha256"
+  Sha512 = "sha512"
+  UrlDecode = "urldecode"
+  UrlEncode = "urlencode"
+  UuidV5 = "uuidv5"
+
+  // Dates
+  FormatDate = "formatdate"
+  TimeAdd = "timeadd"
+  TimeCmp = "timecmp"
+
+  // Networks
+  CidrContains = "cidrcontains"
+  CidrHost = "cidrhost"
+  CidrNetmask = "cidrnetmask"
+  CidrSubnet = "cidrsubnet"
+  CidrSubnets = "cidrsubnets"
+
+  // Types and mistakes
+  Can = "can"
+  Convert = "convert"
+  IsSensitive = "issensitive"
+  NonSensitive = "nonsensitive"
+  Sensitive = "sensitive"
+  ToBool = "tobool"
+  ToList = "tolist"
+  ToMap = "tomap"
+  ToNumber = "tonumber"
+  ToSet = "toset"
+  ToString = "tostring"
+  Try = "try"
+}
+
+let ANY = value.AnyType
+let TEXT = value.TextType
+let NUMBER = value.NumberType
+let BOOL = value.BoolType
+let TEXTS = value.ListType(value.TextType)
+let TEXT_SET = value.SetType(value.TextType)
+
+// What a function takes and gives.
+fn signature(name: Builtin) -> Signature {
+  match name {
+    Abs, Ceil, Floor, Int, Signum -> Signature([Param("number", NUMBER)], gives: NUMBER)
+    Log -> Signature([Param("number", NUMBER), Param("base", NUMBER)], gives: NUMBER)
+    Max, Min -> Signature([], Param("numbers", NUMBER), NUMBER)
+    ParseInt -> Signature([Param("number", ANY), Param("base", NUMBER)], gives: NUMBER)
+    Pow -> Signature([Param("number", NUMBER), Param("power", NUMBER)], gives: NUMBER)
+    Sum -> Signature([Param("list", ANY)], gives: NUMBER)
+
+    Chomp, Lower, StrRev, Title, TrimSpace, Upper -> Signature([Param("string", TEXT)], gives: TEXT)
+    EndsWith -> Signature([Param("string", TEXT), Param("suffix", TEXT)], gives: BOOL)
+    StartsWith -> Signature([Param("string", TEXT), Param("prefix", TEXT)], gives: BOOL)
+    StrContains -> Signature([Param("string", TEXT), Param("substring", TEXT)], gives: BOOL)
+    Format -> Signature([Param("format", TEXT)], Param("values", ANY, nullable: true), TEXT)
+    FormatList -> Signature([Param("format", TEXT)], Param("values", ANY, nullable: true), TEXTS)
+    Indent -> Signature([Param("spaces", NUMBER), Param("string", TEXT)], gives: TEXT)
+    Join -> Signature([Param("separator", TEXT)], Param("lists", TEXTS), TEXT)
+    Regex -> Signature([Param("pattern", TEXT), Param("string", TEXT)])
+    RegexAll -> Signature([Param("pattern", TEXT), Param("string", TEXT)])
+    RegexReplace -> Signature([Param("string", TEXT), Param("pattern", TEXT), Param("replacement", TEXT)], gives: TEXT)
+    Replace -> Signature([Param("string", TEXT), Param("substring", TEXT), Param("replacement", TEXT)], gives: TEXT)
+    Split -> Signature([Param("separator", TEXT), Param("string", TEXT)], gives: TEXTS)
+    StrLen -> Signature([Param("string", TEXT)], gives: NUMBER)
+    Substr -> Signature([Param("string", TEXT), Param("offset", NUMBER), Param("length", NUMBER)], gives: TEXT)
+    TemplateString -> Signature([Param("template", TEXT), Param("variables", ANY)], gives: TEXT)
+    Trim -> Signature([Param("string", TEXT), Param("letters", TEXT)], gives: TEXT)
+    TrimPrefix -> Signature([Param("string", TEXT), Param("prefix", TEXT)], gives: TEXT)
+    TrimSuffix -> Signature([Param("string", TEXT), Param("suffix", TEXT)], gives: TEXT)
+
+    AllTrue, AnyTrue -> Signature([Param("list", value.ListType(BOOL))], gives: BOOL)
+    ChunkList -> Signature([Param("list", value.ListType(ANY)), Param("size", NUMBER)], moves: true)
+    Coalesce -> Signature([], Param("values", ANY, nullable: true), moves: true)
+    CoalesceList -> Signature([], Param("lists", ANY, nullable: true), moves: true)
+    Compact -> Signature([Param("list", TEXTS)], gives: TEXTS)
+    Concat -> Signature([], Param("lists", ANY), moves: true)
+    Contains -> Signature([Param("list", ANY), Param("value", ANY, nullable: true)], gives: BOOL, moves: true)
+    Distinct -> Signature([Param("list", value.ListType(ANY))])
+    Element -> Signature([Param("list", ANY), Param("index", NUMBER)], moves: true)
+    Flatten -> Signature([Param("list", ANY)], moves: true)
+    HasIndex -> Signature([Param("collection", ANY), Param("key", ANY)], gives: BOOL, moves: true)
+    Index -> Signature([Param("list", ANY), Param("value", ANY)])
+    Keys -> Signature([Param("map", ANY)], moves: true)
+    Length -> Signature([Param("collection", ANY)], gives: NUMBER, moves: true)
+    Lookup -> Signature([Param("map", ANY), Param("key", TEXT)], Param("default", ANY, nullable: true), moves: true)
+    MatchKeys -> Signature([Param("values", ANY), Param("keys", ANY), Param("wanted", ANY)])
+    Merge -> Signature([], Param("maps", ANY, nullable: true), moves: true)
+    One -> Signature([Param("list", ANY)], moves: true)
+    Range -> Signature([], Param("numbers", NUMBER), value.ListType(NUMBER))
+    Reverse -> Signature([Param("list", ANY)], moves: true)
+    SetHasElement -> Signature([Param("set", value.SetType(ANY)), Param("value", ANY)], gives: BOOL)
+    SetIntersection, SetUnion, SetSymmetricDifference -> Signature([], Param("sets", value.SetType(ANY)))
+    SetProduct -> Signature([], Param("lists", ANY))
+    SetSubtract -> Signature([Param("set", value.SetType(ANY)), Param("without", value.SetType(ANY))])
+    Slice -> Signature([Param("list", ANY), Param("start", NUMBER), Param("end", NUMBER)], moves: true)
+    Sort -> Signature([Param("list", TEXTS)], gives: TEXTS)
+    Transpose -> Signature([Param("map", value.MapType(TEXTS))], gives: value.MapType(TEXTS))
+    Values -> Signature([Param("map", ANY)], moves: true)
+    ZipMap -> Signature([Param("keys", TEXTS), Param("values", ANY)], moves: true)
+
+    Base64Decode, Base64Encode, Base64Gzip, Base64Sha256, Base64Sha512 -> Signature([Param("string", TEXT)], gives: TEXT)
+    Md5, Sha1, Sha256, Sha512, UrlDecode, UrlEncode -> Signature([Param("string", TEXT)], gives: TEXT)
+    CsvDecode, JsonDecode -> Signature([Param("string", TEXT)])
+    JsonEncode -> Signature([Param("value", ANY, nullable: true)], gives: TEXT)
+    UuidV5 -> Signature([Param("namespace", TEXT), Param("name", TEXT)], gives: TEXT)
+
+    FormatDate -> Signature([Param("format", TEXT), Param("time", TEXT)], gives: TEXT)
+    TimeAdd -> Signature([Param("time", TEXT), Param("duration", TEXT)], gives: TEXT)
+    TimeCmp -> Signature([Param("time", TEXT), Param("other", TEXT)], gives: NUMBER)
+
+    CidrContains -> Signature([Param("network", TEXT), Param("address", TEXT)], gives: BOOL)
+    CidrHost -> Signature([Param("network", TEXT), Param("number", NUMBER)], gives: TEXT)
+    CidrNetmask -> Signature([Param("network", TEXT)], gives: TEXT)
+    CidrSubnet -> Signature([Param("network", TEXT), Param("bits", NUMBER), Param("number", NUMBER)], gives: TEXT)
+    CidrSubnets -> Signature([Param("network", TEXT)], Param("bits", NUMBER), TEXTS)
+
+    Can -> Signature([Param("expression", ANY, raw: true)], gives: BOOL)
+    Convert -> Signature([Param("value", ANY, nullable: true), Param("type", ANY, raw: true)])
+    IsSensitive -> Signature([Param("value", ANY, nullable: true)], gives: BOOL, moves: true)
+    NonSensitive, Sensitive -> Signature([Param("value", ANY, nullable: true)], moves: true)
+    ToBool -> Signature([Param("value", ANY, nullable: true)], gives: BOOL)
+    ToList, ToMap, ToSet -> Signature([Param("value", ANY, nullable: true)])
+    ToNumber -> Signature([Param("value", ANY, nullable: true)], gives: NUMBER)
+    ToString -> Signature([Param("value", ANY, nullable: true)], gives: TEXT)
+    Try -> Signature([], Param("expressions", ANY, raw: true))
+  }
+}
+
+// Whether an argument needs parts: a list or a map. The names above say it.
+fn needs_parts(p: Param) -> Bool {
+  match p.name {
+    "list", "lists", "map", "maps" -> true
+    _ -> false
+  }
+}
+
+// Whether it makes another type of a value, which works for unknown ones too.
+fn converts(name: Builtin) -> Bool {
+  match name {
+    ToBool, ToList, ToMap, ToNumber, ToSet, ToString -> true
+    _ -> false
+  }
+}
+
+let ALL = [
+  Abs, Ceil, Floor, Int, Log, Max, Min, ParseInt, Pow, Signum, Sum, Chomp, EndsWith, Format, FormatList, Indent, Join,
+  Lower, Regex, RegexAll, RegexReplace, Replace, Split, StartsWith, StrContains, StrLen, StrRev, Substr, TemplateString,
+  Title, Trim, TrimPrefix, TrimSpace, TrimSuffix, Upper, AllTrue, AnyTrue, ChunkList, Coalesce, CoalesceList, Compact,
+  Concat, Contains, Distinct, Element, Flatten, HasIndex, Index, Keys, Length, Lookup, MatchKeys, Merge, One, Range,
+  Reverse, SetHasElement, SetIntersection, SetProduct, SetSubtract, SetSymmetricDifference, SetUnion, Slice, Sort,
+  Transpose, Values, ZipMap, Base64Decode, Base64Encode, Base64Gzip, Base64Sha256, Base64Sha512, CsvDecode, JsonDecode,
+  JsonEncode, Md5, Sha1, Sha256, Sha512, UrlDecode, UrlEncode, UuidV5, FormatDate, TimeAdd, TimeCmp, CidrContains,
+  CidrHost, CidrNetmask, CidrSubnet, CidrSubnets, Can, Convert, IsSensitive, NonSensitive, Sensitive, ToBool, ToList,
+  ToMap, ToNumber, ToSet, ToString, Try
+]

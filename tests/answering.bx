@@ -1,0 +1,138 @@
+/*
+  What the package says of a case, in one line. The Go program in interop/ says it in the
+  same words.
+*/
+
+import hcl
+import json
+
+fn scope() -> hcl.Scope {
+  let text = hcl.STRING
+  hcl.scope()
+    .standard()
+    .set("city", "Montreal")
+    .set("seats", 24)
+    .set("price", 3.75)
+    .set("open", true)
+    .value("nothing", hcl.Null(hcl.ANY))
+    .set("cafes", [{"name": "Plateau", "seats": "24"}, {"name": "Laval", "seats": "8"}])
+    .value("list", hcl.Listed(text, [hcl.Text("a"), hcl.Text("b")]))
+    .value("set", hcl.SetOf(text, [hcl.Text("a"), hcl.Text("b")]))
+    .value("map", hcl.Mapped(text, hcl.Fields(["a", "b"], [hcl.Text("x"), hcl.Text("y")])))
+    .unknown("later", text)
+    .unknown("later_number", hcl.NUMBER)
+    .unknown("later_list", hcl.ListType(text))
+    .unknown("anything", hcl.ANY)
+}
+
+fn shown(v: hcl.Value) -> String {
+  match v {
+    Null(of) -> "null({typed(of)})"
+    Unknown(of) -> "unknown({typed(of)})"
+    Bool(on) -> on ? "true" : "false"
+    Whole(n) -> "{n}"
+    Number(digits) -> digits.len() > 40 ? digits.slice(0, 40) : digits
+    Text(s) -> json.encode(s)
+    Listed(of, items) -> "list({typed(of)})[{all(items)}]"
+    SetOf(of, items) -> "set({typed(of)})[{all(items)}]"
+    Tuple(items) -> "[{all(items)}]"
+    Mapped(of, fields) -> "map({typed(of)})\{{pairs(fields)}}"
+    Object(fields) -> "\{{pairs(fields)}}"
+    Marked(inside, _) -> shown(inside)
+  }
+}
+
+// The type without spaces, as Go writes it.
+fn typed(of: hcl.Type) -> String {
+  of.text().replace(" ", "")
+}
+
+fn all(items: List[hcl.Value]) -> String {
+  var out: List[String] = []
+  for item in items {
+    out.push(shown(item))
+  }
+  out.join(",")
+}
+
+fn pairs(fields: hcl.Fields) -> String {
+  var out: List[String] = []
+  for i in 0..fields.len() {
+    out.push("{json.encode(fields.names[i])}:{shown(fields.values[i])}")
+  }
+  out.join(",")
+}
+
+fn body(b: hcl.Body, scope: hcl.Scope) -> String! {
+  var out: List[String] = []
+  for a in b.attributes()? {
+    let line = match a.value.evaluate(scope) {
+      ok(v) -> shown(v)
+      err(_) -> "error"
+    }
+    out.push("{a.name}={line}")
+  }
+  out.sort()
+  for block in b.is_json() ? [] : b.blocks()? {
+    out.push("{block.kind}{json.encode(block.labels)}\{{body(block.body, scope)}}")
+  }
+  out.join(";")
+}
+
+// What the package says of a case.
+fn answer(kind: String, text: String) -> String {
+  match one(kind, text) {
+    ok(line) -> line
+    err(e) -> "error: {e.message}"
+  }
+}
+
+private fn one(kind: String, text: String) -> String! {
+  let scope = scope()
+  match kind {
+    "expressions" -> shown(hcl.evaluate(text, scope))
+    "files" -> body(hcl.parse(text), scope)
+    "layout" -> json.encode(hcl.format_with(text, hcl.Layout(clean_up: false)))
+    "fmt" -> json.encode(hcl.format(text))
+    "json" -> body(hcl.parse_with(text, hcl.Reading(syntax: "json")), scope)
+    _ -> return Invalid("no such kind: {kind}")
+  }
+}
+
+type Case {
+  text: String
+  answer: String
+}
+
+/*
+  The cases of a file in tests/data: `text ⇒ answer` on each line for expressions, and
+  otherwise the text, a line `====`, the answer, and a line `----` before the next.
+*/
+fn cases(kind: String, whole: String) -> List[Case] {
+  let lines = kind == "expressions"
+  var out: List[Case] = []
+  for piece in whole.split(lines ? "\n" : "\n----\n") {
+    if piece == "" or piece.starts_with("## ") {
+      continue
+    }
+    let parts = piece.split(lines ? " ⇒ " : "\n====\n")
+    out.push(Case(parts[0], parts.len() > 1 ? parts[1] : ""))
+  }
+  out
+}
+
+// A file of cases with the answers of now.
+fn with_answers(kind: String, whole: String) -> String {
+  let lines = kind == "expressions"
+  var out: List[String] = []
+  for piece in whole.split(lines ? "\n" : "\n----\n") {
+    if piece == "" or piece.starts_with("## ") {
+      out.push(piece)
+      continue
+    }
+    let text = piece.split(lines ? " ⇒ " : "\n====\n")[0]
+    let said = answer(kind, text)
+    out.push(lines ? "{text} ⇒ {said.replace("\n", " / ")}" : "{text}\n====\n{said}")
+  }
+  out.join(lines ? "\n" : "\n----\n")
+}

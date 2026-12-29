@@ -1,0 +1,358 @@
+/*
+  Reads JSON into the same tree as HCL's own syntax, with the place of everything: a file
+  in JSON can say anything that one in HCL can. A name that comes twice stays twice.
+*/
+
+import syntax.letters.{is_digit}
+import syntax.parser.{letter_end, refused}
+import syntax.source.{span}
+import syntax.tree.{Node}
+import text
+import values.value.{Gathering, NOTHING, Value, composed, read_number, text_of}
+
+type JsonReader {
+  text: String
+
+  // How deep lists and objects may stand in each other.
+  most: Int
+  at: Int = 0
+  depth: Int = 0
+
+  // The whole text: one value, and nothing after it.
+  var fn whole(self) -> Node! {
+    if self.text.starts_with("\u{FEFF}") {
+      self.at = 3
+    }
+    self.space()
+    let node = self.value()
+    self.space()
+    if self.at < self.text.len() {
+      return refused(self.here(), "the JSON ends before this: here is {self.found()}")
+    }
+    node
+  }
+
+  private fn peek(self) -> Int {
+    self.at < self.text.len() ? self.text.byte(self.at) : 0
+  }
+
+  private fn here(self) -> Int {
+    span(self.at, self.at < self.text.len() ? letter_end(self.text, self.at) : self.at)
+  }
+
+  private fn found(self) -> String {
+    if self.at >= self.text.len() {
+      return "the end of the text"
+    }
+    "`{self.text.slice(self.at, letter_end(self.text, self.at))}`"
+  }
+
+  private var fn space(self) {
+    var i = self.at
+    let n = self.text.len()
+    while i < n {
+      let c = self.text.byte(i)
+      if c != 32 and c != 10 and c != 13 and c != 9 {
+        break
+      }
+      i++
+    }
+    self.at = i
+  }
+
+  private var fn value(self) -> Node! {
+    let c = self.peek()
+    if c == 34 {
+      let start = self.at
+      let s = self.string()
+      return tree.Json(span(start, self.at), s)
+    }
+    if c == 123 {
+      return self.object()
+    }
+    if c == 91 {
+      return self.array()
+    }
+    if c == 45 or is_digit(c) {
+      return self.number()
+    }
+    self.word()
+  }
+
+  // `true`, `false` and `null`.
+  private var fn word(self) -> Node! {
+    let start = self.at
+    var end = start
+    while end < self.text.len() and end < start + 40 and is_letter(self.text.byte(end)) {
+      end++
+    }
+    let word = self.text.slice(start, end)
+    let v = match word {
+      "true" -> value.Bool(true)
+      "false" -> value.Bool(false)
+      "null" -> NOTHING
+      _ -> {
+        let help = word == "" ? "" : ": a text goes in double quotes"
+        return refused(self.here(), "here goes a value, not {self.found()}{help}")
+      }
+    }
+    self.at = end
+    tree.Literal(span(start, end), v)
+  }
+
+  private var fn number(self) -> Node! {
+    let start = self.at
+    let n = self.text.len()
+    var i = start
+    while i < n {
+      let c = self.text.byte(i)
+      if not is_digit(c) and c != 45 and c != 43 and c != 46 and c != 101 and c != 69 {
+        break
+      }
+      i++
+    }
+    let digits = self.text.slice(start, i)
+    let at = span(start, i)
+    if not is_json_number(digits) {
+      return refused(at, "`{text.truncate(digits, 40)}` isn't a number of JSON")
+    }
+    self.at = i
+    match read_number(digits) {
+      some(v) -> tree.Literal(at, v)
+      none -> return refused(at, "this number is too large: at most 10,000 digits on each side of the point")
+    }
+  }
+
+  private var fn down(self) -> ! {
+    self.depth += 1
+    if self.depth > self.most {
+      return refused(self.here(), "this is nested more than {self.most} levels deep (the setting `depth`)")
+    }
+  }
+
+  private var fn array(self) -> Node! {
+    let start = self.at
+    self.down()
+    self.at += 1
+    self.space()
+    var items: List[Node] = []
+    while self.peek() != 93 {
+      let item = self.value()
+      items.push(item)
+      self.space()
+      if self.peek() == 44 {
+        self.at += 1
+        self.space()
+        if self.peek() == 93 {
+          return refused(self.here(), "a comma goes between two items: JSON has none after the last")
+        }
+      } else if self.peek() != 93 {
+        return refused(self.here(), "here goes a comma or `]`, not {self.found()}")
+      }
+    }
+    self.at += 1
+    self.depth -= 1
+    tree.Items(span(start, self.at), items)
+  }
+
+  private var fn object(self) -> Node! {
+    let start = self.at
+    self.down()
+    self.at += 1
+    self.space()
+    var keys: List[Node] = []
+    var items: List[Node] = []
+    while self.peek() != 125 {
+      let from = self.at
+      if self.peek() != 34 {
+        return refused(self.here(), "here goes a name in double quotes, not {self.found()}")
+      }
+      let name = self.string()
+      keys.push(tree.Json(span(from, self.at), name))
+      self.space()
+      if self.peek() != 58 {
+        return refused(self.here(), "here goes the `:` after a name, not {self.found()}")
+      }
+      self.at += 1
+      self.space()
+      let item = self.value()
+      items.push(item)
+      self.space()
+      if self.peek() == 44 {
+        self.at += 1
+        self.space()
+        if self.peek() == 125 {
+          return refused(self.here(), "a comma goes between two names: JSON has none after the last")
+        }
+      } else if self.peek() != 125 {
+        return refused(self.here(), "here goes a comma or `}`, not {self.found()}")
+      }
+    }
+    self.at += 1
+    self.depth -= 1
+    tree.Pairs(span(start, self.at), keys, items)
+  }
+
+  private var fn string(self) -> String! {
+    let start = self.at
+    let n = self.text.len()
+    var i = start + 1
+    var from = i
+    var parts: List[String] = []
+    while true {
+      if i >= n {
+        return refused(span(start, start + 1), "this text is never closed: a `\"` is missing")
+      }
+      let c = self.text.byte(i)
+      if c == 34 {
+        break
+      }
+      if c < 32 {
+        self.at = i
+        return refused(self.here(), "a line break in a text is written `\\n`, and a tab `\\t`")
+      }
+      if c != 92 {
+        i++
+        continue
+      }
+
+      parts.push(self.text.slice(from, i))
+      let next = i + 1 < n ? self.text.byte(i + 1) : 0
+      let short = short_escape(next)
+      if short != "" {
+        parts.push(short)
+        i += 2
+      } else if next == 117 {
+        var letter = hex(self.text, i + 2)
+        var size = 6
+        if letter >= 0xD800 and letter < 0xDC00 and i + 7 < n and self.text.byte(i + 6) == 92 and self.text.byte(i + 7) == 117 {
+          let low = hex(self.text, i + 8)
+          if low >= 0xDC00 and low < 0xE000 {
+            letter = 0x10000 + (letter - 0xD800) * 1024 + (low - 0xDC00)
+            size = 12
+          }
+        }
+        if letter < 0 {
+          return refused(span(i, i + 2), "after `\\u` come 4 digits, 0 to 9 and A to F")
+        }
+
+        // Half of a pair stands for no letter.
+        parts.push(text.from_code_point(letter >= 0xD800 and letter < 0xE000 ? 0xFFFD : letter))
+        i += size
+      } else {
+        return refused(span(i, i + 1), "this backslash means nothing: a backslash itself is written `\\\\`")
+      }
+      from = i
+    }
+    self.at = i + 1
+    parts.len() == 0 ? self.text.slice(from, i) : parts.join("") + self.text.slice(from, i)
+  }
+}
+
+private fn is_letter(c: Int) -> Bool {
+  c >= 97 and c <= 122 or c >= 65 and c <= 90
+}
+
+private fn short_escape(c: Int) -> String {
+  match c {
+    34 -> "\""
+    92 -> "\\"
+    47 -> "/"
+    98 -> "\u{8}"
+    102 -> "\u{C}"
+    110 -> "\n"
+    114 -> "\r"
+    116 -> "\t"
+    _ -> ""
+  }
+}
+
+// The number of 4 digits of 16, or -1.
+private fn hex(s: String, from: Int) -> Int {
+  if from + 4 > s.len() {
+    return -1
+  }
+  var out = 0
+  for i in from..from + 4 {
+    let c = s.byte(i)
+    let low = c | 32
+    let digit = is_digit(c) ? c - 48 : low >= 97 and low <= 102 ? low - 87 : -1
+    if digit < 0 {
+      return -1
+    }
+    out = out * 16 + digit
+  }
+  out
+}
+
+// JSON's own rules: no `01`, no `1.`, no `+1`.
+private fn is_json_number(s: String) -> Bool {
+  var i = s.starts_with("-") ? 1 : 0
+  let whole = digits_to(s, i)
+  if whole == i or whole > i + 1 and s.byte(i) == 48 {
+    return false
+  }
+  i = whole
+  if i < s.len() and s.byte(i) == 46 {
+    let end = digits_to(s, i + 1)
+    if end == i + 1 {
+      return false
+    }
+    i = end
+  }
+  if i < s.len() and s.byte(i) | 32 == 101 {
+    i++
+    if i < s.len() and (s.byte(i) == 43 or s.byte(i) == 45) {
+      i++
+    }
+    let end = digits_to(s, i)
+    if end == i {
+      return false
+    }
+    i = end
+  }
+  i == s.len()
+}
+
+private fn digits_to(s: String, from: Int) -> Int {
+  var i = from
+  while i < s.len() and is_digit(s.byte(i)) {
+    i++
+  }
+  i
+}
+
+// ================================================================ only values
+
+// The value of a JSON text: objects and lists as a file writes them.
+fn json_value(s: String, depth: Int) -> Value! {
+  var reader = JsonReader(s, depth)
+  let node = reader.whole()
+  value_of(node)
+}
+
+// The value of a tree of JSON, with every text as it stands.
+fn value_of(node: Node) -> Value {
+  match node {
+    Literal(_, v) -> v
+    Json(_, s) -> text_of(s)
+    Items(_, items) -> {
+      var out: List[Value] = []
+      for item in items {
+        out.push(value_of(item))
+      }
+      value.Tuple(out)
+    }
+    Pairs(_, keys, items) -> {
+      var out = Gathering()
+      for i in 0..keys.len() {
+        match keys[i] {
+          Json(_, name) -> out.add(composed(name), value_of(items[i]))
+          _ -> {}
+        }
+      }
+      value.Object(out.done().fields)
+    }
+    _ -> NOTHING
+  }
+}

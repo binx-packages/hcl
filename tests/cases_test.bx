@@ -1,0 +1,36 @@
+/*
+  Hundreds of cases with their answers, from tests/data. The Go program in interop/ checks
+  the same answers with HashiCorp's library.
+*/
+
+import answering
+import fs
+
+private fn check(kind: String, file: String) -> ! {
+  let whole = fs.read("tests/data/{file}")
+  for c in answering.cases(kind, whole) {
+    let said = answering.answer(kind, c.text)
+    assert_eq("{c.text}\n{kind == "expressions" ? said.replace("\n", " / ") : said}", "{c.text}\n{c.answer}")
+  }
+}
+
+fn test_expressions() -> ! {
+  check("expressions", "expressions.txt")?
+}
+
+fn test_functions() -> ! {
+  check("expressions", "functions.txt")?
+}
+
+fn test_files() -> ! {
+  check("files", "files.txt")?
+}
+
+fn test_json_files() -> ! {
+  check("json", "json.txt")?
+}
+
+fn test_layouts() -> ! {
+  check("layout", "layout.txt")?
+  check("fmt", "fmt.txt")?
+}

@@ -1,0 +1,32 @@
+// Changing a file, and writing one.
+
+import changing
+import fs
+import hcl
+import writing
+
+private fn check(file: String, got: String) -> ! {
+  let want = fs.read("tests/data/{file}").split("\n## ")
+  let parts = got.split("\n## ")
+  assert_eq(parts.len(), want.len())
+  for i in 0..parts.len() {
+    assert_eq(parts[i], want[i])
+  }
+}
+
+fn test_changes() -> ! {
+  check("changes.txt", changing.whole())?
+}
+
+fn test_writing() -> ! {
+  check("writing.txt", writing.whole())?
+
+  // What is written is in the layout already, and reads back as the same.
+  let text = hcl.encode(writing.CITY)
+  assert_eq(hcl.format(text), text)
+  let back: writing.City = hcl.decode(text)
+  assert_eq(back, writing.CITY)
+  let blocks = hcl.encode_with(writing.CITY, hcl.Writing(blocks: {"cafe": hcl.AsBlocks(["name"])}))
+  let from_blocks: writing.City = hcl.decode(blocks)
+  assert_eq(from_blocks, writing.CITY)
+}

@@ -1,0 +1,375 @@
+/*
+  The functions that work with texts. A letter is one as people see it: "é" counts as one,
+  however it's stored.
+*/
+
+import functions.asked.{Asked, wrong}
+import regex
+import text
+import values.value.{Gathering, Value, text_of}
+
+fn upper(a: Asked) -> Value {
+  text_of(each_letter(a.text(0), fn(c) => text.upper_code_point(c)))
+}
+
+fn lower(a: Asked) -> Value {
+  text_of(each_letter(a.text(0), fn(c) => text.lower_code_point(c)))
+}
+
+// Each letter by itself, as Terraform does it: `ß` has no capital of one letter, and stays.
+private fn each_letter(s: String, change: fn(Int) -> Int) -> String {
+  if text.is_ascii(s) {
+    return change(97) == 65 ? s.upper() : s.lower()
+  }
+  var out: List[Int] = []
+  for c in text.code_points(s) {
+    out.push(change(c))
+  }
+  text.from_code_points(out)
+}
+
+// The first letter of each word as a capital, and the others as they are.
+fn title(a: Asked) -> Value {
+  let s = a.text(0)
+  var parts: List[String] = []
+  var from = 0
+  var i = 0
+  var before = 32
+  while i < s.len() {
+    let letter = text.code_point_at(s, i)
+    let end = text.next_code_point(s, i)
+    if is_between_words(before) and not is_between_words(letter) {
+      parts.push(s.slice(from, i))
+      parts.push(text.from_code_point(text.title_code_point(letter)))
+      from = end
+    }
+    before = letter
+    i = end
+  }
+  parts.push(s.slice(from, s.len()))
+  text_of(parts.join(""))
+}
+
+private fn is_between_words(letter: Int) -> Bool {
+  if letter < 128 {
+    let is_word = letter >= 97 and letter <= 122 or letter >= 65 and letter <= 90 or letter >= 48 and letter <= 57 or letter == 95
+    return not is_word
+  }
+  not text.is_letter(letter) and not text.is_digit(letter) and text.is_space(letter)
+}
+
+fn str_rev(a: Asked) -> Value {
+  text_of(text.reverse(a.text(0)))
+}
+
+fn str_len(a: Asked) -> Value {
+  value.Whole(text.grapheme_count(a.text(0)))
+}
+
+// Without the line breaks at its end.
+fn chomp(a: Asked) -> Value {
+  let s = a.text(0)
+  var end = s.len()
+  while end > 0 and (s.byte(end - 1) == 10 or s.byte(end - 1) == 13) {
+    end -= 1
+  }
+  value.Text(s.slice(0, end))
+}
+
+// Spaces before each line but the first.
+fn indent(a: Asked) -> Value! {
+  let count = a.whole(0, 0, 10_000)
+  let s = a.text(1)
+  let lines = s.split("\n")
+  a.room_for_text(lines.len() * count + s.len())?
+  value.Text(lines.join("\n" + " ".repeat(count)))
+}
+
+fn join(a: Asked) -> Value! {
+  let separator = a.text(0)
+  if a.len() < 2 {
+    return Invalid("it needs a list to join")
+  }
+  var out: List[String] = []
+  var size = 0
+  for i in 1..a.len() {
+    let items = a.items(i)
+    for k in 0..items.len() {
+      match items[k].text() {
+        some(s) -> {
+          out.push(s)
+          size += s.len() + separator.len()
+        }
+        none -> return wrong(i, "item {k} of the list is null")
+      }
+    }
+  }
+  a.room_for_text(size)?
+  text_of(out.join(separator))
+}
+
+fn split(a: Asked) -> Value! {
+  let separator = a.text(0)
+  let s = a.text(1)
+  a.room(s.len() / (separator.len() + 1))?
+  let parts = separator == "" ? text.graphemes(s) : s.split(separator)
+  var out: List[Value] = []
+  for part in parts {
+    out.push(value.Text(part))
+  }
+  value.Listed(value.TextType, out)
+}
+
+// `length` letters from `offset` on. Below 0, `offset` counts from the end, and `length`
+// is all of the rest.
+fn substr(a: Asked) -> Value! {
+  let s = a.text(0)
+  let offset = a.whole(1, -1_000_000_000_000, 1_000_000_000_000)
+  let length = a.whole(2, -1_000_000_000_000, 1_000_000_000_000)
+  if length == 0 {
+    return value.Text("")
+  }
+  let first = offset < 0 ? text.grapheme_count(s) + offset : offset
+
+  var at = 0
+  for _ in 0..(first < 0 ? 0 : first) {
+    if at >= s.len() {
+      return value.Text("")
+    }
+    at = text.next_grapheme(s, at)
+  }
+  var end = length < 0 ? s.len() : at
+  for _ in 0..(length < 0 ? 0 : length) {
+    if end >= s.len() {
+      break
+    }
+    end = text.next_grapheme(s, end)
+  }
+  value.Text(s.slice(at, end))
+}
+
+// ================================================================ the ends of a text
+
+fn trim(a: Asked) -> Value {
+  let s = a.text(0)
+  let given = a.text(1)
+
+  // A Map, as there can be a million of them.
+  var letters: Map[Int, Bool] = {}
+  var at = 0
+  while at < given.len() {
+    letters[text.code_point_at(given, at)] = true
+    at = text.next_code_point(given, at)
+  }
+  var from = 0
+  while from < s.len() {
+    let end = text.next_code_point(s, from)
+    if not letters.has(text.code_point_at(s, from)) {
+      break
+    }
+    from = end
+  }
+
+  var to = s.len()
+  while to > from {
+    var start = to - 1
+    while start > from and s.byte(start) & 192 == 128 {
+      start -= 1
+    }
+    if not letters.has(text.code_point_at(s, start)) {
+      break
+    }
+    to = start
+  }
+  value.Text(s.slice(from, to))
+}
+
+fn trim_space(a: Asked) -> Value {
+  let s = a.text(0)
+  var from = 0
+  while from < s.len() and text.is_space(text.code_point_at(s, from)) {
+    from = text.next_code_point(s, from)
+  }
+  var to = s.len()
+  while to > from {
+    var start = to - 1
+    while start > from and s.byte(start) & 192 == 128 {
+      start -= 1
+    }
+    if not text.is_space(text.code_point_at(s, start)) {
+      break
+    }
+    to = start
+  }
+  value.Text(s.slice(from, to))
+}
+
+fn trim_prefix(a: Asked) -> Value {
+  let s = a.text(0)
+  let prefix = a.text(1)
+  value.Text(s.starts_with(prefix) ? s.slice(prefix.len(), s.len()) : s)
+}
+
+fn trim_suffix(a: Asked) -> Value {
+  let s = a.text(0)
+  let suffix = a.text(1)
+  value.Text(s.ends_with(suffix) ? s.slice(0, s.len() - suffix.len()) : s)
+}
+
+fn starts_with(a: Asked) -> Value {
+  value.Bool(a.text(0).starts_with(a.text(1)))
+}
+
+fn ends_with(a: Asked) -> Value {
+  value.Bool(a.text(0).ends_with(a.text(1)))
+}
+
+fn str_contains(a: Asked) -> Value {
+  value.Bool(a.text(0).contains(a.text(1)))
+}
+
+// ================================================================ patterns
+
+private fn compiled(a: Asked, i: Int, pattern: String) -> regex.Regex! {
+  regex.compile_with(pattern, regex.Options(max_program: 20_000, max_depth: 200)) catch e {
+    return wrong(i, "this isn't a regular expression: {e.message}")
+  }
+}
+
+// Finding one is quick. Finding all can take a look at the rest of the text for each.
+private fn searching(a: Asked, size: Int) -> ! {
+  if size * (1 + size / 2000) > a.most {
+    return Invalid("this text is too long to look for all that a pattern finds ({size} bytes, `limit` on the scope)")
+  }
+}
+
+// `replace("a-b", "-", "_")`, or with a pattern between slashes: `replace(x, "/[0-9]/", "")`.
+fn replace(a: Asked) -> Value! {
+  let s = a.text(0)
+  let old = a.text(1)
+  let with = a.text(2)
+  if old.len() > 1 and old.starts_with("/") and old.ends_with("/") {
+    return by_pattern(a, 1, old.slice(1, old.len() - 1))
+  }
+
+  if old == "" {
+    // Between all the letters, and at both ends.
+    let count = text.code_point_count(s) + 1
+    a.room_for_text(s.len() + count * with.len())?
+    var out: List[String] = [with]
+    var i = 0
+    while i < s.len() {
+      let end = text.next_code_point(s, i)
+      out.push(s.slice(i, end))
+      out.push(with)
+      i = end
+    }
+    return text_of(out.join(""))
+  }
+  let parts = s.split(old)
+  a.room_for_text(s.len() + parts.len() * with.len())?
+  text_of(parts.join(with))
+}
+
+fn regex_replace(a: Asked) -> Value! {
+  by_pattern(a, 1, a.text(1))
+}
+
+private fn by_pattern(a: Asked, i: Int, pattern: String) -> Value! {
+  let s = a.text(0)
+  let with = a.text(2)
+  let found = compiled(a, i, pattern)
+  searching(a, s.len())?
+
+  // Each `$1` can bring the whole of what was found.
+  let most = with.split("$").len()
+  a.room_for_text((s.len() + 1) * (with.len() + most))?
+  text_of(found.replace_all(s, with))
+}
+
+/*
+  What a pattern finds: the text, a list of its groups `( )`, or an object of the named ones,
+  `(?P<year>...)`.
+*/
+fn regex_first(a: Asked) -> Value! {
+  let pattern = compiled(a, 0, a.text(0))
+  let kind = result_type(pattern)
+  match pattern.captures(a.text(1)) {
+    some(found) -> result_of(pattern, found, kind)
+    none -> return wrong(1, "the pattern finds nothing in this text: `try(regex(...), \"\")` gives another value then")
+  }
+}
+
+fn regex_all(a: Asked) -> Value! {
+  let pattern = compiled(a, 0, a.text(0))
+  let kind = result_type(pattern)
+  searching(a, a.text(1).len())?
+  a.room((a.text(1).len() + 1) * (pattern.group_count() + 1) / 8)?
+  var out: List[Value] = []
+  for found in pattern.captures_all(a.text(1), -1) {
+    out.push(result_of(pattern, found, kind))
+  }
+  value.Listed(kind, out)
+}
+
+private fn result_type(pattern: regex.Regex) -> value.Type! {
+  let names = group_names(pattern)
+  var named = 0
+  for name in names {
+    named += name == "" ? 0 : 1
+  }
+  if names.len() == 0 {
+    return value.TextType
+  }
+  if named == 0 {
+    var out: List[value.Type] = []
+    for _ in names {
+      out.push(value.TextType)
+    }
+    return value.TupleType(out)
+  }
+  if named < names.len() {
+    return wrong(0, "give all groups of the pattern a name, or none")
+  }
+  var out: List[value.Field] = []
+  for name in names {
+    out.push(value.Field(name, value.TextType))
+  }
+  out.sort_by(fn(f) => f.name)
+  value.ObjectType(out)
+}
+
+// The names of its groups, without the whole.
+private fn group_names(pattern: regex.Regex) -> List[String] {
+  let all = pattern.group_names()
+  all.slice(1, all.len())
+}
+
+private fn result_of(pattern: regex.Regex, found: regex.Captures, kind: value.Type) -> Value {
+  match kind {
+    TextType -> text_of(found.get(0) ?? "")
+    TupleType(_) -> {
+      var out: List[Value] = []
+      for i in 1..pattern.group_count() + 1 {
+        out.push(group(found, i))
+      }
+      value.Tuple(out)
+    }
+    _ -> {
+      var out = Gathering()
+      let names = group_names(pattern)
+      for i in 0..names.len() {
+        out.add(names[i], group(found, i + 1))
+      }
+      value.Object(out.done().fields)
+    }
+  }
+}
+
+// A group that took no part is null.
+private fn group(found: regex.Captures, i: Int) -> Value {
+  match found.get(i) {
+    some(s) -> text_of(s)
+    none -> value.Null(value.TextType)
+  }
+}

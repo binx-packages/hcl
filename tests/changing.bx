@@ -1,0 +1,229 @@
+/*
+  One file, and many changes to it. What each one makes is in tests/data/changes.txt: the
+  lines that went, with `-`, and those that came, with `+`.
+*/
+
+import hcl
+
+let FILE = """
+# The cafés.
+city  = "Montreal" # the island
+seats = 24
+
+prices = \{
+  latte     = 5.25 # large
+  croissant = 3.5
+}
+open = ["mon", "tue"]
+days = [
+  "sat", # best
+  "sun"
+]
+small = \{ a = 1, b = [1, 2] }
+notes = <<-END
+  Closed on
+  Monday
+END
+none  = []
+empty = \{}
+
+# The first one.
+cafe "plateau" \{
+  street = "rue Rachel"
+
+  address \{ number = 40 }
+}
+
+cafe "laval" \{}
+
+rule \{
+  port = 80
+}
+
+/* The second. */
+rule \{
+  port = var.port.http
+  text = "$\{var.port.http}, $\{[for port in var.port : port][0]}"
+}
+"""
+
+type Change {
+  name: String
+  made: hcl.Document!
+}
+
+fn all() -> List[Change]! {
+  let d = hcl.open(FILE)
+  [
+    // Values.
+    Change("set city", d.set("city", "Laval")),
+    Change("set the same", d.set("seats", 24)),
+    Change("set open to a list", d.set("open", ["wed"])),
+    Change("set seats to a long text", d.set("seats", "a\n b\n")),
+    Change("set seats to an object", d.set("seats", {"inside": 20, "on the terrace": 4})),
+    Change("set seats to null", d.set_value("seats", hcl.Null(hcl.ANY))),
+    Change("set notes", d.set("notes", "none")),
+    Change("set the new tax", d.set("tax", 1.5)),
+    Change("set a new long name", d.set("taxes_of_quebec", 1.5)),
+    Change("set in a block", d.set("cafe.plateau.seats", 5)),
+    Change("set in an empty block", d.set("cafe.laval.seats", 5)),
+    Change("set in a block of one line", d.set("cafe.plateau.address.city", "Laval")),
+    Change("set what a block of one line has", d.set("cafe.plateau.address.number", 41)),
+    Change("set rule[1].port", d.set("rule[1].port", 81)),
+    Change("set rule[-1].proto", d.set("rule[-1].proto", "tcp")),
+    Change("set in a block that isn't there", d.set("cafe.verdun.seats", 5)),
+    Change("set prices.latte", d.set("prices.latte", 6)),
+    Change("set prices.tea", d.set("prices.tea", 6)),
+    Change("set prices[\"café au lait\"]", d.set("prices[\"café au lait\"]", 6)),
+    Change("set small.c", d.set("small.c", {"x": 1})),
+    Change("set small.b[0]", d.set("small.b[0]", 7)),
+    Change("set small.b[-1]", d.set("small.b[-1]", 7)),
+    Change("set small.a to a list of objects", d.set("small.a", [{"x": 1}, {"x": 2}])),
+    Change("set days[0] to an object", d.set("days[0]", {"x": 1})),
+    Change("set days[1] to an object", d.set("days[1]", {"x": 1})),
+    Change("set in a block of one line to an object", d.set("cafe.plateau.address.number", {"x": 1})),
+    Change("set empty.a", d.set("empty.a", 7)),
+    Change("set_value", d.set_value("seats", hcl.value_of([1, 2]))),
+    Change("set_hcl", d.set_hcl("seats", "var.seats*2")),
+    Change("set_hcl of two lines", d.set_hcl("seats", "a ?\n 1 : 2")),
+    Change("set_hcl in a list", d.set_hcl("days[0]", "var.best")),
+
+    // Lists.
+    Change("push open", d.push("open", "wed")),
+    Change("push days", d.push("days", "fri")),
+    Change("push an object", d.push("open", {"day": "wed"})),
+    Change("push an object in lines", d.push("days", {"day": "wed"})),
+    Change("push small.b", d.push("small.b", 3)),
+    Change("push none", d.push("none", 3)),
+    Change("push a new list", d.push("tags", "x")),
+    Change("push_hcl", d.push_hcl("open", "var.x")),
+    Change("insert first", d.insert("open", 0, "sun")),
+    Change("insert last", d.insert("open", 2, "sun")),
+    Change("insert -1", d.insert("open", -1, "sun")),
+    Change("insert in lines", d.insert("days", 1, "x")),
+
+    // Blocks.
+    Change("add_block", d.add_block("cafe", ["mile end"])),
+    Change("add_block_in", d.add_block_in("cafe.plateau", "hours", [])),
+    Change("add_block_in an empty one", d.add_block_in("cafe.laval", "hours", ["a"])),
+    Change("add_block_in one of one line", d.add_block_in("cafe.plateau.address", "hours", ["a"])),
+    Change("add_block_with", d.add_block_with("cafe", ["verdun"], {"seats": 4, "tables": 2})),
+    Change("add_block_with nothing", d.add_block_with("cafe", ["verdun"], {})),
+    Change("append", d.append("# More.\nmore = 1\nbar \"x\" \{\n}\n")),
+    Change("set_labels", d.set_labels("cafe.plateau", ["a", "b c"])),
+    Change("set_labels to none", d.set_labels("cafe.plateau", [])),
+    Change("set_labels of one without", d.set_labels("rule[0]", ["http"])),
+
+    // Names.
+    Change("rename seats", d.rename("seats", "chairs")),
+    Change("rename a block", d.rename("cafe.laval", "bar")),
+    Change("rename a key", d.rename("prices.latte", "café au lait")),
+    Change("rename_variable", d.rename_variable("var.port", "local.ports")),
+    Change("rename_variable that isn't there", d.rename_variable("var.nosuch", "x")),
+    Change("rewrite", d.rewrite(fn(e) => e.text() == "24" ? "12 * 2" : none)),
+
+    // Taking away.
+    Change("remove city", d.remove("city")),
+    Change("remove a block", d.remove("cafe.plateau")),
+    Change("remove the last block", d.remove("rule[1]")),
+    Change("remove the only thing of a line", d.remove("cafe.plateau.address.number")),
+    Change("remove cafe.plateau.street", d.remove("cafe.plateau.street")),
+    Change("remove a block of one line", d.remove("cafe.plateau.address")),
+    Change("remove open[0]", d.remove("open[0]")),
+    Change("remove open[1]", d.remove("open[1]")),
+    Change("remove days[0]", d.remove("days[0]")),
+    Change("remove days[1]", d.remove("days[1]")),
+    Change("remove small.a", d.remove("small.a")),
+    Change("remove small.b", d.remove("small.b")),
+    Change("remove prices.latte", d.remove("prices.latte")),
+    Change("clear a block", d.clear("cafe.plateau")),
+    Change("clear an object", d.clear("prices")),
+    Change("clear a list", d.clear("days")),
+
+    // Comments.
+    Change("set_comment", d.set_comment("seats", "all")),
+    Change("set_comment over one", d.set_comment("city", "all")),
+    Change("set_comment to nothing", d.set_comment("city", "")),
+    Change("set_comment of a block", d.set_comment("cafe.plateau", "x")),
+    Change("set_comment of an item", d.set_comment("days[1]", "x")),
+    Change("set_comment_above", d.set_comment_above("seats", "a\nb")),
+    Change("set_comment_above a block", d.set_comment_above("cafe.plateau", "Closed.")),
+    Change("set_comment_above to nothing", d.set_comment_above("cafe.plateau", "")),
+    Change("set_comment_above over /* */", d.set_comment_above("rule[1]", "Two.")),
+
+    // The layout.
+    Change("format", d.format()),
+    Change("with four spaces", d.with_writing(hcl.Writing(indent: 4)).set("cafe.laval.seats", 5)),
+
+    // Mistakes.
+    Change("nothing there", d.remove("nosuch")),
+    Change("a wrong name", d.remove("citty")),
+    Change("no such block", d.set("cafe.nosuch.x.y", 1)),
+    Change("no such label", d.remove("cafe.nosuch")),
+    Change("a step into a text", d.set("city.x", 1)),
+    Change("no such item", d.remove("open[7]")),
+    Change("no such rule", d.set("rule[7].port", 1)),
+    Change("push on a text", d.push("city", "x")),
+    Change("insert too far", d.insert("open", 9, "x")),
+    Change("insert in what isn't there", d.insert("nosuch", 0, "x")),
+    Change("a bad expression", d.set_hcl("seats", "a ?")),
+    Change("two expressions", d.set_hcl("seats", "a b")),
+    Change("a bad item", d.push_hcl("open", "a, b")),
+    Change("a bad path", d.set("a..b", 1)),
+    Change("an open path", d.set("a[", 1)),
+    Change("no path", d.set("", 1)),
+    Change("a bad name", d.set("[\"a b\"]", 1)),
+    Change("a bad kind", d.add_block("a b", [])),
+    Change("a block in an attribute", d.add_block_in("city", "x", [])),
+    Change("a block nowhere", d.add_block_in("nosuch", "x", [])),
+    Change("append nonsense", d.append("a = \n")),
+    Change("append what is there", d.append("city = 1\n")),
+    Change("rename to what is there", d.rename("city", "seats")),
+    Change("rename to a bad name", d.rename("city", "a b")),
+    Change("rename an item", d.rename("open[0]", "x")),
+    Change("rename_variable to nonsense", d.rename_variable("var.port", "a b")),
+    Change("rewrite to nonsense", d.rewrite(fn(_) => "a b")),
+    Change("labels of an attribute", d.set_labels("city", ["x"])),
+    Change("clear a text", d.clear("city")),
+    Change("a comment of two lines", d.set_comment("city", "a\nb")),
+    Change("a comment on nothing", d.set_comment("nosuch", "a")),
+    Change("a comment above nothing", d.set_comment_above("nosuch", "a")),
+  ]
+}
+
+fn shown(c: Change) -> String {
+  match c.made {
+    ok(d) -> changed(FILE, d.text())
+    err(e) -> "error: {e.message}"
+  }
+}
+
+// The lines that went and that came, without those that stayed at both ends.
+fn changed(a: String, b: String) -> String {
+  let old = a.split("\n")
+  let new = b.split("\n")
+  var top = 0
+  while top < old.len() and top < new.len() and old[top] == new[top] {
+    top++
+  }
+  var bottom = 0
+  while bottom < old.len() - top and bottom < new.len() - top and old[old.len() - 1 - bottom] == new[new.len() - 1 - bottom] {
+    bottom++
+  }
+  var out: List[String] = []
+  for i in top..old.len() - bottom {
+    out.push("- {old[i]}")
+  }
+  for i in top..new.len() - bottom {
+    out.push("+ {new[i]}")
+  }
+  out.len() == 0 ? "the same" : out.join("\n")
+}
+
+fn whole() -> String! {
+  var out: List[String] = []
+  for c in all()? {
+    out.push("## {c.name}\n{shown(c)}\n")
+  }
+  out.join("\n")
+}

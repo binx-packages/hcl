@@ -1,0 +1,1494 @@
+/*
+  Works out what an expression gives, in a scope.
+
+  A mistake is a failure with the piece of the text that it's about (see `refused` in
+  syntax/parser.bx). Who asked for the value makes a line and a column of it.
+*/
+
+import evaluating.scope.{Allowed}
+import evaluating.steps.{field_of, index_of}
+import functions.builtin.{Builtin, converts, needs_parts, signature}
+import functions.asked.{Asked}
+import functions.calling.{run}
+import functions.own.{Function, Param, Signature, given_of}
+import shared
+import syntax.parser.{Limits, Parser, fault_of, refused}
+import syntax.source.{Source, did_you_mean, failure}
+import syntax.tree.{Node, Operator, piece_of}
+import types.constraint.{type_of}
+import values.convert.{converted, unify}
+import values.numbers
+import values.value.{
+  Gathering, NOTHING, Type, Value, composed, equal, joined, number_of, same_type, text_of
+}
+
+let YES = value.Bool(true)
+let NO = value.Bool(false)
+let ANYTHING = value.Unknown(value.AnyType)
+
+// The mark that `sensitive` puts on a value.
+let SENSITIVE = "sensitive"
+
+// How deep functions of a file may call each other.
+let MOST_CALLS = 60
+
+type Evaluator {
+  allowed: Allowed
+  source: Source
+
+  // How many steps are left. Below 0 it stops.
+  left: Int
+
+  // Whether texts of a JSON file are templates.
+  templates: Bool = true
+
+  // The names of `for`s and the item of a `[*]`, the outermost first.
+  locals: List[Value] = []
+
+  // The arguments of a function that a file wrote.
+  given: Map[String, Value] = {}
+  calls: Int = 0
+
+  // ============================================================== work
+
+  // Counts work before it's done.
+  @inline
+  var fn spend(self, steps: Int) -> ! {
+    self.left -= steps
+    if self.left < 0 and self.allowed.work > 0 {
+      return Invalid("this takes more than {self.allowed.work} steps (`limit` on the scope)")
+    }
+  }
+
+  // Counts all there is in a value, as often as it stands there: `[a, a]` twice.
+  var fn measure(self, v: Value) -> ! {
+    match v {
+      Text(s) -> self.spend(1 + s.len() / 8)
+      Number(s) -> self.spend(1 + s.len() / 8)
+      Listed(_, items) -> self.measure_all(items)
+      SetOf(_, items) -> self.measure_all(items)
+      Tuple(items) -> self.measure_all(items)
+      Mapped(_, fields) -> self.measure_all(fields.values)
+      Object(fields) -> self.measure_all(fields.values)
+      Marked(inside, _) -> self.measure(inside)
+      _ -> self.spend(1)
+    }
+  }
+
+  private var fn measure_all(self, items: List[Value]) -> ! {
+    self.spend(1 + items.len())
+    for item in items {
+      match item {
+        Whole(_), Bool(_) -> {}
+        _ -> self.measure(item)
+      }
+    }
+  }
+
+  // Counts the parts of a value, before something goes through all of them.
+  private var fn measure_parts(self, v: Value) -> ! {
+    match v {
+      Listed(_, _), SetOf(_, _), Tuple(_), Mapped(_, _), Object(_), Marked(_, _) -> self.measure(v)
+      _ -> {}
+    }
+  }
+
+  // ============================================================== everything
+
+  // The value of an expression, and nothing more than the limit allows in it.
+  var fn whole(self, node: Node) -> Value! {
+    let v = self.eval(node)
+    self.measure_parts(v) catch e {
+      return about(piece_of(node), e)
+    }
+    v
+  }
+
+  var fn eval(self, node: Node) -> Value! {
+    self.left -= 1
+    if self.left < 0 and self.allowed.work > 0 {
+      return refused(piece_of(node), "this takes more than {self.allowed.work} steps (`limit` on the scope)")
+    }
+    match node {
+      Literal(_, v) -> v
+      Local(_, place, _) -> self.locals[place]
+      Variable(at, name) -> self.variable(at, name)
+      Pick(at, from, name) -> {
+        let v = self.eval(from)
+        self.pick(at, v, name)
+      }
+      Binary(at, how, left, right) -> self.binary(at, how, left, right)
+      Template(at, parts) -> self.template(at, parts)
+      Call(at, name, given, spread) -> self.call(at, name, given, spread)
+      Index(at, from, key) -> self.index(at, from, key)
+      Items(_, items) -> self.items(items)
+      Pairs(_, keys, items) -> self.pairs(keys, items)
+      Parens(_, of) -> self.eval(of)
+      Wrap(_, of) -> self.eval(of)
+      Choose(_, when, yes, no) -> self.choose(when, yes, no)
+      ForItems(_, of, _, each, keep) -> self.for_items(of, each, keep)
+      ForPairs(_, of, _, name, each, keep, group) -> self.for_pairs(of, name, each, keep, group)
+      Splat(at, from, each) -> self.splat(at, from, each)
+      Not(at, of) -> self.not(at, of)
+      Negative(at, of) -> self.negative(at, of)
+      TextIf(_, when, yes, no) -> self.text_if(when, yes, no)
+      TextFor(at, of, _, each) -> self.text_for(at, of, each)
+      Key(_, name) -> text_of(name)
+      Json(at, text) -> self.json(at, text)
+      Unclear(at, _) -> return refused(at, "is this key a text or a variable? Write it in quotes, or between `(` and `)`")
+    }
+  }
+
+  // The value, or `none` for a failure, which counts no more. For what isn't sure to be
+  // used.
+  private var fn attempt(self, node: Node) -> Attempt {
+    let locals = self.locals
+    let given = self.given
+    let calls = self.calls
+    match self.eval(node) {
+      ok(v) -> Attempt(v)
+      err(e) -> {
+        self.locals = locals
+        self.given = given
+        self.calls = calls
+        Attempt(NOTHING, e)
+      }
+    }
+  }
+
+  // ============================================================== variables
+
+  private fn variable(self, at: Int, name: String) -> Value! {
+    // The nearest one wins: the argument of a function, or the item of a `dynamic` block.
+    if self.given.len() > 0 {
+      match self.given[name] {
+        some(v) -> return v
+        none -> {}
+      }
+    }
+    match self.allowed.variables[name] {
+      some(v) -> v
+      none -> return refused(at, self.no_variable(name))
+    }
+  }
+
+  private fn no_variable(self, name: String) -> String {
+    var names = self.allowed.variables.keys()
+    if names.len() == 0 and self.given.len() == 0 {
+      return "there are no variables here, so `{name}` means nothing: a text goes in quotes"
+    }
+    names.append(self.given.keys())
+    names.sort()
+    let all = names.len() > 10 ? "" : ": there is {listed(names)}"
+    "there's no variable `{name}`{did_you_mean(name, names, all)}"
+  }
+
+  // `v.name`
+  private var fn pick(self, piece: Int, v: Value, name: String) -> Value! {
+    match v {
+      Object(fields) -> match fields.get(name) {
+        some(found) -> return found
+        none -> {}
+      }
+      _ -> {}
+    }
+    field_of(v, name) catch e {
+      return about(piece, e)
+    }
+  }
+
+  private var fn index(self, piece: Int, from: Node, key: Node) -> Value! {
+    let v = self.eval(from)
+    let k = self.eval(key)
+    index_of(v, k) catch e {
+      return about(piece_of(key), e)
+    }
+  }
+
+  // ============================================================== lists and objects
+
+  private var fn items(self, items: List[Node]) -> Value! {
+    var out: List[Value] = []
+    for item in items {
+      let v = self.eval(item)
+      out.push(v)
+    }
+    value.Tuple(out)
+  }
+
+  private var fn pairs(self, keys: List[Node], items: List[Node]) -> Value! {
+    var out = Gathering()
+    var seen: Map[String, Bool] = {}
+    var marks: List[String] = []
+    var known = true
+    for i in 0..keys.len() {
+      match keys[i] {
+        Key(_, name) -> {
+          let v = self.eval(items[i])
+          out.add(composed(name), v)
+        }
+        Json(at, text) -> {
+          // The names of a JSON file are templates, and each comes once.
+          let name = self.json(at, text)
+          let key = as_key(name, at)
+          marks = joined(marks, key.marks)
+          let v = self.eval(items[i])
+          if not key.known {
+            known = false
+            continue
+          }
+          if seen.has(key.name) {
+            return refused(at, "`{key.name}` is here already: remove one of the two")
+          }
+          seen[key.name] = true
+          out.add(key.name, v)
+        }
+        _ -> {
+          let k = self.eval(keys[i])
+          let key = as_key(k, piece_of(keys[i]))
+          marks = joined(marks, key.marks)
+          let v = self.eval(items[i])
+          if key.known {
+            out.add(key.name, v)
+          } else {
+            known = false
+          }
+        }
+      }
+    }
+    if not known {
+      return ANYTHING.marked(marks)
+    }
+    value.Object(out.done().fields).marked(marks)
+  }
+
+  // ============================================================== for
+
+  /*
+    What a `for` goes through: the keys and the items, or that they aren't known.
+  */
+  private var fn turns(self, of: Node) -> Turns! {
+    let v = self.eval(of)
+    let marks = v.marks()
+    let inside = v.unmarked()
+    match inside {
+      Tuple(items) -> Turns([], items, marks)
+      Listed(_, items) -> Turns([], items, marks)
+      SetOf(_, items) -> Turns(items, items, marks)
+      Object(fields) -> Turns(texts(fields.names), fields.values, marks)
+      Mapped(_, fields) -> Turns(texts(fields.names), fields.values, marks)
+      Null(_) -> return refused(piece_of(of), "a `for` can't go through null")
+      Unknown(kind) -> match kind {
+        AnyType, ListType(_), SetType(_), MapType(_), TupleType(_), ObjectType(_) -> Turns([], [], marks, false)
+        _ -> return refused(piece_of(of), "a `for` goes through a list, a set, a map or an object, not {kind.described()}")
+      }
+      _ -> return refused(piece_of(of), "a `for` goes through a list, a set, a map or an object, not {inside.kind().described()}")
+    }
+  }
+
+  // What the `if` of a `for` says: whether the item stays.
+  private var fn keeps(self, keep: Node?) -> Kept! {
+    match keep {
+      none -> Kept(true)
+      some(node) -> {
+        let v = self.eval(node)
+        let answer = self.as_bool(v, "the `if` of a `for`", piece_of(node))
+        match answer {
+          Bool(on) -> Kept(on, true, v.marks())
+          Null(_) -> return refused(piece_of(node), "the `if` of a `for` is null here: it must be true or false")
+          _ -> Kept(false, false, v.marks())
+        }
+      }
+    }
+  }
+
+  private var fn for_items(self, of: Node, each: Node, keep: Node?) -> Value! {
+    let turns = self.turns(of)
+    if not turns.known {
+      return ANYTHING.marked(turns.marks)
+    }
+    var out: List[Value] = []
+    var marks = turns.marks
+    var known = true
+    let filters = is_there(keep)
+    let place = self.locals.len()
+    self.locals.push(NOTHING)
+    self.locals.push(NOTHING)
+    for i in 0..turns.items.len() {
+      self.locals[place] = turns.key(i)
+      self.locals[place + 1] = turns.items[i]
+      if filters {
+        let kept = self.keeps(keep)
+        marks = joined(marks, kept.marks)
+        known = known and kept.known
+        if not kept.yes {
+          continue
+        }
+      }
+      let v = self.eval(each)
+      out.push(v)
+    }
+    let _ = self.locals.pop()
+    let _ = self.locals.pop()
+    known ? value.Tuple(out).marked(marks) : ANYTHING.marked(marks)
+  }
+
+  private var fn for_pairs(self, of: Node, name: Node, each: Node, keep: Node?, group: Bool) -> Value! {
+    let turns = self.turns(of)
+    if not turns.known {
+      return ANYTHING.marked(turns.marks)
+    }
+    var out = Gathering()
+    var marks = turns.marks
+    var known = true
+    let filters = is_there(keep)
+    let place = self.locals.len()
+    self.locals.push(NOTHING)
+    self.locals.push(NOTHING)
+    for i in 0..turns.items.len() {
+      self.locals[place] = turns.key(i)
+      self.locals[place + 1] = turns.items[i]
+      if filters {
+        let kept = self.keeps(keep)
+        marks = joined(marks, kept.marks)
+        known = known and kept.known
+        if not kept.yes {
+          continue
+        }
+      }
+      let k = self.eval(name)
+      let key = as_key(k, piece_of(name))
+      marks = joined(marks, key.marks)
+      known = known and key.known
+      let v = self.eval(each)
+      out.add(key.name, v)
+    }
+    let _ = self.locals.pop()
+    let _ = self.locals.pop()
+    if not known {
+      return ANYTHING.marked(marks)
+    }
+    if group {
+      return value.Object(out.grouped()).marked(marks)
+    }
+
+    let made = out.done()
+    if made.repeated >= 0 {
+      let key = out.name(made.repeated)
+      return refused(piece_of(name), "the key `{key}` comes twice: add `...` after the value to get a list of all with that key")
+    }
+    value.Object(made.fields).marked(marks)
+  }
+
+  // `v[*].name`: the part after the star, for each item.
+  private var fn splat(self, piece: Int, from: Node, each: Node) -> Value! {
+    let v = self.eval(from)
+    let marks = v.marks()
+    let inside = v.unmarked()
+    match inside {
+      Null(_) -> return value.Tuple([]).marked(marks)
+      Unknown(kind) -> {
+        var is_list = true
+        let item = match kind {
+          AnyType -> return ANYTHING.marked(marks)
+          TupleType(_) -> return ANYTHING.marked(marks)
+          ListType(of) -> of
+          SetType(of) -> of
+
+          // One value, or none when it turns out to be null.
+          _ -> {
+            is_list = false
+            kind
+          }
+        }
+        self.locals.push(value.Unknown(item))
+        let got = self.eval(each)
+        let _ = self.locals.pop()
+        return (is_list ? value.Unknown(value.ListType(got.kind())) : ANYTHING).marked(marks)
+      }
+      _ -> {}
+    }
+
+    let items = match inside {
+      Tuple(items) -> items
+      Listed(_, items) -> items
+      SetOf(_, items) -> items
+      _ -> [inside]
+    }
+    var out: List[Value] = []
+    let place = self.locals.len()
+    self.locals.push(NOTHING)
+    for item in items {
+      self.locals[place] = item
+      let got = self.eval(each)
+      out.push(got)
+    }
+    let _ = self.locals.pop()
+
+    // What comes out of a list or a set is a list again.
+    let of = match inside {
+      Listed(of, _) -> of
+      SetOf(of, _) -> of
+      _ -> return value.Tuple(out).marked(marks)
+    }
+    if out.len() == 0 {
+      return value.Listed(of, []).marked(marks)
+    }
+    let made = value.Tuple(out)
+    self.measure(made)
+    let list = converted(made, value.ListType(value.AnyType)) catch _ {
+      return made.marked(marks)
+    }
+    list.marked(marks)
+  }
+
+  // ============================================================== choosing
+
+  // A value as true or false; null and an unknown one stay what they are.
+  private fn as_bool(self, v: Value, what: String, piece: Int) -> Value! {
+    match v {
+      Bool(_) -> v
+      Marked(inside, _) -> self.as_bool(inside, what, piece)
+      Null(_) -> NOTHING
+      _ -> converted(v, value.BoolType) catch _ {
+        return refused(piece, "{what} is true or false, not {v.kind().described()}")
+      }
+    }
+  }
+
+  private var fn choose(self, when: Node, yes: Node, no: Node) -> Value! {
+    let v = self.eval(when)
+    let on = self.as_bool(v, "what stands before a `?`", piece_of(when))
+    let marks = v.marks()
+    match on {
+      Bool(on) -> {
+        let taken = on ? yes : no
+        let other = on ? no : yes
+        let got = self.eval(taken)
+        let left = self.attempt(other)
+        self.measure_parts(got) catch e {
+          return about(piece_of(taken), e)
+        }
+        self.measure_parts(left.value) catch e {
+          return about(piece_of(other), e)
+        }
+        let to = one_type(got, left, taken, other)
+        let same = converted(got, to) catch e {
+          return about(piece_of(taken), e)
+        }
+        same.marked(marks)
+      }
+      Null(_) -> return refused(piece_of(when), "what stands before a `?` is null here: it must be true or false")
+      _ -> {
+        let first = self.attempt(yes)
+        let second = self.attempt(no)
+        self.measure_parts(first.value) catch e {
+          return about(piece_of(yes), e)
+        }
+        self.measure_parts(second.value) catch e {
+          return about(piece_of(no), e)
+        }
+        let to = one_type(first.value, second, yes, no)
+        let both = joined(first.value.marks(), second.value.marks())
+        value.Unknown(first.failed() ? value.AnyType : to).marked(joined(marks, both))
+      }
+    }
+  }
+
+  // ============================================================== operators
+
+  private var fn binary(self, piece: Int, how: Operator, left: Node, right: Node) -> Value! {
+    match how {
+      And, Or -> return self.logic(piece, how, left, right)
+      _ -> {}
+    }
+    let a = self.eval(left)
+    let b = self.eval(right)
+
+    // Two whole numbers, and two texts to compare: nearly all there is.
+    match a {
+      Whole(x) -> match b {
+        Whole(y) -> match whole_answer(how, x, y) {
+          some(answer) -> return answer
+          none -> {}
+        }
+        _ -> {}
+      }
+      Text(x) -> match b {
+        Text(y) -> match how {
+          Equal -> return x == y ? YES : NO
+          Different -> return x == y ? NO : YES
+          _ -> {}
+        }
+        _ -> {}
+      }
+      _ -> {}
+    }
+    self.other_binary(piece, how, a, b, left, right)
+  }
+
+  private var fn other_binary(self, piece: Int, how: Operator, a: Value, b: Value, left: Node, right: Node) -> Value! {
+    let marks = joined(a.marks(), b.marks())
+    match how {
+      Equal, Different -> {
+        self.measure_parts(a) catch e {
+          return about(piece_of(left), e)
+        }
+        self.measure_parts(b) catch e {
+          return about(piece_of(right), e)
+        }
+        let x = without_marks(a)
+        let y = without_marks(b)
+        let same = compared(x.value, y.value)
+        let answer = how == tree.Equal ? same : opposite(same)
+        return answer.marked(joined(x.marks, y.marks))
+      }
+      _ -> {}
+    }
+
+    let x = number_from(a, how, left)
+    let y = number_from(b, how, right)
+    if x == "" or y == "" {
+      let kind = match how {
+        Plus, Minus, Times, Divided, Rest -> value.NumberType
+        _ -> value.BoolType
+      }
+      return value.Unknown(kind).marked(marks)
+    }
+    self.spend((x.len() + y.len()) / 4)
+    let turn = numbers.compare(x, y)
+    let answer = match how {
+      Less -> turn < 0 ? YES : NO
+      LessOrEqual -> turn <= 0 ? YES : NO
+      More -> turn > 0 ? YES : NO
+      MoreOrEqual -> turn >= 0 ? YES : NO
+      _ -> {
+        let made = match how {
+          Plus -> numbers.add(x, y)
+          Minus -> numbers.subtract(x, y)
+          Times -> numbers.multiply(x, y)
+          Divided -> numbers.divide(x, y)
+          _ -> numbers.remainder(x, y)
+        }
+        match made {
+          some(plain) -> number_of(plain)
+          none -> {
+            let problem = y == "0" ? "this divides by zero" : "the answer is too large a number"
+            return refused(piece, problem)
+          }
+        }
+      }
+    }
+    answer.marked(marks)
+  }
+
+  /*
+    `&&` and `||`. When one side is enough, a failure of the other one doesn't count: in
+    `x == null || x.on`, the second part fails for null.
+  */
+  private var fn logic(self, piece: Int, how: Operator, left: Node, right: Node) -> Value! {
+    let decides = how == tree.Or
+    let first = self.attempt(left)
+    let second = self.attempt(right)
+    let a = self.side(first, how, left)
+    let b = self.side(second, how, right)
+    let marks = joined(first.value.marks(), second.value.marks())
+
+    match a {
+      Bool(on) -> {
+        if on == decides {
+          return a.marked(marks)
+        }
+      }
+      _ -> {}
+    }
+    match b {
+      Bool(on) -> {
+        if on == decides {
+          return b.marked(marks)
+        }
+      }
+      _ -> {}
+    }
+    match first.error {
+      some(e) -> return e
+      none -> {}
+    }
+    match second.error {
+      some(e) -> return e
+      none -> {}
+    }
+    if a.is_null() or b.is_null() {
+      if how == tree.And {
+        return NO.marked(marks)
+      }
+      return refused(piece, "`||` needs true or false on both sides, and one is null")
+    }
+    if not a.is_known() or not b.is_known() {
+      return value.Unknown(value.BoolType).marked(marks)
+    }
+    value.Bool(not decides).marked(marks)
+  }
+
+  // One side of an `&&` as true, false, null or unknown.
+  private fn side(self, got: Attempt, how: Operator, node: Node) -> Value! {
+    if got.failed() {
+      return NOTHING
+    }
+    self.as_bool(got.value, "each side of `{how.text()}`", piece_of(node))
+  }
+
+  private var fn not(self, piece: Int, of: Node) -> Value! {
+    let v = self.eval(of)
+    match self.as_bool(v, "what stands after `!`", piece_of(of))? {
+      Bool(on) -> (on ? NO : YES).marked(v.marks())
+      Null(_) -> return refused(piece, "`!` needs true or false, and this is null")
+      _ -> value.Unknown(value.BoolType).marked(v.marks())
+    }
+  }
+
+  private var fn negative(self, piece: Int, of: Node) -> Value! {
+    let v = self.eval(of)
+    match v {
+      Whole(n) -> {
+        if n > -9_223_372_036_854_775_807 {
+          return value.Whole(-n)
+        }
+      }
+      _ -> {}
+    }
+    let digits = number_from(v, tree.Minus, of)
+    let answer = digits == "" ? value.Unknown(value.NumberType) : number_of(numbers.negative(digits))
+    answer.marked(v.marks())
+  }
+
+  // ============================================================== templates
+
+  private var fn template(self, piece: Int, parts: List[Node]) -> Value! {
+    var out: List[String] = []
+    var known = true
+    var marks: List[String] = []
+    for part in parts {
+      let v = self.eval(part)
+      match v {
+        Text(s) -> out.push(s)
+        Whole(n) -> out.push("{n}")
+        _ -> {
+          marks = joined(marks, v.marks())
+          let inside = v.unmarked()
+          if inside.is_null() {
+            return refused(piece_of(part), "this is null, and a text can't have null in it: give another value with `x == null ? \"\" : x`")
+          }
+          let made = converted(inside, value.TextType) catch _ {
+            return refused(piece_of(part), "only a text, a number, true or false can go into a text, and this is {inside.kind().described()}: `join` or `jsonencode` make a text of it")
+          }
+          match made {
+            Text(s) -> out.push(s)
+            _ -> known = false
+          }
+        }
+      }
+    }
+    if not known {
+      return value.Unknown(value.TextType).marked(marks)
+    }
+    var size = 0
+    for s in out {
+      size += s.len()
+    }
+    self.spend(size / 8) catch e {
+      return about(piece, e)
+    }
+    text_of(out.join("")).marked(marks)
+  }
+
+  private var fn text_if(self, when: Node, yes: Node, no: Node) -> Value! {
+    let v = self.eval(when)
+    let on = self.as_bool(v, "the `if` of a template", piece_of(when))
+    match on {
+      Bool(on) -> {
+        let text = self.eval(on ? yes : no)
+        text.marked(v.marks())
+      }
+      Null(_) -> return refused(piece_of(when), "the `if` of a template is null here: it must be true or false")
+      _ -> value.Unknown(value.TextType).marked(v.marks())
+    }
+  }
+
+  private var fn text_for(self, piece: Int, of: Node, each: Node) -> Value! {
+    let turns = self.turns(of)
+    if not turns.known {
+      return value.Unknown(value.TextType).marked(turns.marks)
+    }
+    var out: List[String] = []
+    var known = true
+    var marks = turns.marks
+    var size = 0
+    let place = self.locals.len()
+    self.locals.push(NOTHING)
+    self.locals.push(NOTHING)
+    for i in 0..turns.items.len() {
+      self.locals[place] = turns.key(i)
+      self.locals[place + 1] = turns.items[i]
+      let v = self.eval(each)
+      marks = joined(marks, v.marks())
+      match v.text() {
+        some(s) -> {
+          out.push(s)
+          size += s.len()
+        }
+        none -> known = false
+      }
+    }
+    let _ = self.locals.pop()
+    let _ = self.locals.pop()
+    if not known {
+      return value.Unknown(value.TextType).marked(marks)
+    }
+    self.spend(size / 8) catch e {
+      return about(piece, e)
+    }
+    text_of(out.join("")).marked(marks)
+  }
+
+  // A text of a JSON file. With a scope, it's a template.
+  private var fn json(self, piece: Int, text: String) -> Value! {
+    if not self.templates or not text.contains("$\{") and not text.contains("%\{") {
+      return text_of(text)
+    }
+    let node = read_template(text) catch e {
+      return refused(piece, "in this text, {placed(text, e)}")
+    }
+    self.elsewhere(Source("", text), node) catch e {
+      return refused(piece, "in this text, {placed(text, e)}")
+    }
+  }
+
+  // The value of an expression of another text: names of `for`s around here aren't there.
+  private var fn elsewhere(self, text: Source, node: Node) -> Value! {
+    let locals = self.locals
+    let here = self.source
+    self.locals = []
+    self.source = text
+    let v = self.eval(node)
+    self.locals = locals
+    self.source = here
+    v
+  }
+
+  // ============================================================== functions
+
+  private var fn call(self, piece: Int, name: String, given: List[Node], spread: Bool) -> Value! {
+    match self.allowed.functions[name] {
+      some(own) -> return self.call_own(piece, own, given, spread)
+      none -> {}
+    }
+    match self.allowed.builtins[name] {
+      some(builtin) -> self.call_builtin(piece, builtin, given, spread)
+      none -> return refused(piece, self.no_function(name))
+    }
+  }
+
+  private fn no_function(self, name: String) -> String {
+    var names = self.allowed.functions.keys()
+    names.append(self.allowed.builtins.keys())
+    if names.len() == 0 {
+      return "there are no functions here, so `{name}` can't be called"
+    }
+    names.sort()
+    let all = names.len() > 10 ? "" : ": there is {listed(names)}"
+    "there's no function `{name}`{did_you_mean(name, names, all)}"
+  }
+
+  // The arguments as values, those of a list with `...` among them.
+  private var fn arguments(self, given: List[Node], spread: Bool) -> Arguments! {
+    var out = Arguments()
+    let last = given.len() - 1
+    for i in 0..given.len() {
+      let v = self.eval(given[i])
+      if not spread or i < last {
+        out.values.push(v)
+        out.pieces.push(piece_of(given[i]))
+        continue
+      }
+
+      out.marks = v.marks()
+      let inside = v.unmarked()
+      match inside {
+        Tuple(_), Listed(_, _), SetOf(_, _) -> {
+          for item in inside.items() {
+            out.values.push(item)
+            out.pieces.push(piece_of(given[i]))
+          }
+        }
+        Unknown(kind) -> match kind {
+          AnyType, ListType(_), SetType(_), TupleType(_) -> out.known = false
+          _ -> return refused(piece_of(given[i]), "`...` takes a list apart, and this is {kind.described()}")
+        }
+        Null(_) -> return refused(piece_of(given[i]), "`...` takes a list apart, and this is null")
+        _ -> return refused(piece_of(given[i]), "`...` takes a list apart, and this is {inside.kind().described()}")
+      }
+    }
+    out
+  }
+
+  // Whether the number of arguments is right.
+  private fn counted(self, piece: Int, name: String, how: Signature, count: Int) -> ! {
+    if count < how.least() {
+      return refused(piece, "`{how.text(name)}` needs {how.least()} {how.least() == 1 ? "argument" : "arguments"}, and got {count}")
+    }
+    if count > how.takes.len() and not how.has_rest() {
+      let most = how.takes.len()
+      return refused(piece, "`{how.text(name)}` takes {most == 0 ? "no" : "{most}"} {most == 1 ? "argument" : "arguments"}, and got {count}")
+    }
+  }
+
+  // An argument as the value that a function takes.
+  private var fn fitted(self, v: Value, p: Param, name: String, piece: Int) -> Value! {
+    match v {
+      Null(_) -> {
+        if not p.nullable {
+          return refused(piece, "`{name}` can't take null for `{p.name}`")
+        }
+        return p.of.is_any() ? v : value.Null(p.of)
+      }
+      Text(_) -> match p.of {
+        TextType, AnyType -> return v
+        _ -> {}
+      }
+      Whole(_) -> match p.of {
+        NumberType, AnyType -> return v
+        _ -> {}
+      }
+      _ -> {
+        if p.of.is_any() {
+          return v
+        }
+      }
+    }
+    self.measure_parts(v) catch e {
+      return about(piece, e)
+    }
+    converted(v, p.of) catch e {
+      return refused(piece, "`{name}` can't take this for `{p.name}`: {e.message}")
+    }
+  }
+
+  private var fn call_builtin(self, piece: Int, builtin: Builtin, given: List[Node], spread: Bool) -> Value! {
+    match builtin {
+      Try -> return self.try_each(piece, given)
+      Can -> return self.can(piece, given)
+      Convert -> return self.convert(piece, given)
+      _ -> {}
+    }
+
+    let name = builtin.text()
+    let how = signature(builtin)
+    var all = self.arguments(given, spread)
+    var marks = all.marks
+    if all.known {
+      self.counted(piece, name, how, all.values.len())?
+    }
+
+    var known = all.known
+    for i in 0..all.values.len() {
+      let p = how.param(i) ?? Param("", value.AnyType)
+      var v = all.values[i]
+      if self.allowed.marks and builtin != "issensitive" and builtin != "nonsensitive" {
+        self.measure_parts(v) catch e {
+          return about(all.pieces[i], e)
+        }
+        let bare = how.moves ? Bare(v.unmarked(), v.marks()) : without_marks(v)
+        marks = joined(marks, bare.marks)
+        v = bare.value
+      }
+      v = self.fitted(v, p, name, all.pieces[i])
+      if not how.moves or builtin == "contains" {
+        self.measure_parts(v) catch e {
+          return about(all.pieces[i], e)
+        }
+      }
+      if self.allowed.unknowns and not (how.moves ? v.is_known() : v.is_whole()) {
+        known = known and converts(builtin)
+        if needs_parts(p) and not has_parts(v.kind()) {
+          return refused(all.pieces[i], "`{name}` can't take this for `{p.name}`: it's {v.kind().described()}")
+        }
+      }
+      all.values[i] = v
+    }
+    if all.known {
+      match builtin {
+        Sensitive -> return all.values[0].marked(joined(marks, [SENSITIVE]))
+        IsSensitive -> return value.Bool(all.values[0].marks().contains(SENSITIVE))
+        NonSensitive -> return shown(all.values[0])
+        _ -> {}
+      }
+    }
+    if not known {
+      let gives = builtin == "reverse" ? all.values[0].kind() : how.gives
+      return value.Unknown(gives).marked(marks)
+    }
+
+    match builtin {
+      TemplateString -> return self.template_string(all, marks)
+      _ -> {}
+    }
+    let most = self.allowed.work > 0 ? self.left : 1_000_000_000
+    let answer = run(builtin, Asked(all.values, most)) catch e {
+      let i = (e.fields["argument"] ?? "").to_int() ?? -1
+      return refused(i >= 0 and i < all.pieces.len() ? all.pieces[i] : piece, "`{name}`: {e.message}")
+    }
+
+    // What it made counts too: its items, or its text.
+    let size = match answer {
+      Text(s) -> s.len() / 8
+      _ -> answer.len()
+    }
+    self.spend(size) catch e {
+      return about(piece, e)
+    }
+    answer.marked(marks)
+  }
+
+  // `try(a, b)`: the first that doesn't fail.
+  private var fn try_each(self, piece: Int, given: List[Node]) -> Value! {
+    var problems: List[String] = []
+    for node in given {
+      let got = self.attempt(node)
+      self.stop()?
+      match got.error {
+        some(e) -> problems.push(e.message)
+        none -> {
+          self.measure_parts(got.value) catch e {
+            return about(piece, e)
+          }
+
+          // Something unknown can turn out to fail yet.
+          return got.value.is_whole() ? got.value : ANYTHING.marked(got.value.marks())
+        }
+      }
+    }
+    if problems.len() == 0 {
+      return refused(piece, "`try` needs an argument")
+    }
+    return refused(piece, "all that `try` was given failed: {problems.join("; ")}")
+  }
+
+  // Out of work isn't a mistake that `try` can catch.
+  private fn stop(self) -> ! {
+    if self.left < 0 and self.allowed.work > 0 {
+      return Invalid("this takes more than {self.allowed.work} steps (`limit` on the scope)", {"piece": "0"})
+    }
+  }
+
+  private var fn can(self, piece: Int, given: List[Node]) -> Value! {
+    self.counted(piece, "can", signature("can"), given.len())?
+    let got = self.attempt(given[0])
+    self.stop()?
+    if got.failed() {
+      return NO
+    }
+    self.measure_parts(got.value) catch e {
+      return about(piece, e)
+    }
+    got.value.is_whole() ? YES : value.Unknown(value.BoolType)
+  }
+
+  // `convert(value, list(string))`
+  private var fn convert(self, piece: Int, given: List[Node]) -> Value! {
+    self.counted(piece, "convert", signature("convert"), given.len())?
+    let v = self.eval(given[0])
+    let to = type_of(given[1])
+    self.measure_parts(v) catch e {
+      return about(piece_of(given[0]), e)
+    }
+    converted(v, to) catch e {
+      return refused(piece_of(given[0]), "`convert`: {e.message}")
+    }
+  }
+
+  // `templatestring(text, \{name = value})`
+  private var fn template_string(self, all: Arguments, marks: List[String]) -> Value! {
+    let text = all.values[0].text() ?? ""
+    let node = read_template(text) catch e {
+      return refused(all.pieces[0], "in this template, {placed(text, e)}")
+    }
+    let before = self.given
+    let calls = self.calls
+    self.given = {}
+    let names = all.values[1].keys()
+    let items = all.values[1].items()
+    for i in 0..names.len() {
+      self.given[names[i]] = items[i]
+    }
+    self.enter(all.pieces[0])?
+    let v = self.elsewhere(Source("", text), node) catch e {
+      return refused(all.pieces[0], "in this template, {placed(text, e)}")
+    }
+    self.given = before
+    self.calls = calls
+    v.marked(marks)
+  }
+
+  // One call deeper.
+  var fn enter(self, piece: Int) -> ! {
+    self.calls += 1
+    if self.calls > MOST_CALLS {
+      return refused(piece, "these functions call each other more than {MOST_CALLS} deep")
+    }
+  }
+
+  // ============================================================== functions of the program
+
+  private var fn call_own(self, piece: Int, own: Function, given: List[Node], spread: Bool) -> Value! {
+    let how = own.signature
+    var all = Arguments()
+    for i in 0..given.len() {
+      let raw = (how.param(i) ?? Param("", value.AnyType)).raw
+      let last = i == given.len() - 1
+      if raw {
+        all.values.push(NOTHING)
+        all.pieces.push(piece_of(given[i]))
+      } else {
+        let more = self.arguments([given[i]], spread and last)
+        all.values.append(more.values)
+        all.pieces.append(more.pieces)
+        all.marks = joined(all.marks, more.marks)
+        all.known = more.known
+      }
+    }
+    if not all.known {
+      return value.Unknown(how.gives).marked(all.marks)
+    }
+    self.counted(piece, own.name, how, all.values.len())?
+
+    var marks = all.marks
+    var known = true
+    for i in 0..all.values.len() {
+      let p = how.param(i) ?? Param("", value.AnyType)
+      if p.raw {
+        continue
+      }
+      self.measure_parts(all.values[i]) catch e {
+        return about(all.pieces[i], e)
+      }
+
+      // A function of a file is only an expression: marks and unknown values go through it.
+      if not own.is_written() {
+        let bare = without_marks(all.values[i])
+        marks = joined(marks, bare.marks)
+        all.values[i] = bare.value
+      }
+      let v = self.fitted(all.values[i], p, own.name, all.pieces[i])
+      all.values[i] = v
+      known = known and v.is_whole()
+    }
+
+    match own.body {
+      some(body) -> {
+        let before = self.given
+        let calls = self.calls
+        self.enter(piece)?
+        self.given = arguments_by_name(how, all.values)
+        let v = self.elsewhere(body.source, body.result) catch e {
+          return refused(piece, "`{own.name}` failed: {failure(body.source, fault_of(e)).message}")
+        }
+        self.given = before
+        self.calls = calls
+        return v.marked(marks)
+      }
+      none -> {}
+    }
+    if not known {
+      return value.Unknown(how.gives).marked(marks)
+    }
+
+    // Expressions that it evaluates count here too.
+    let left = shared.number(self.left)
+    let here = self
+    let run_node = fn(node: Node, more: Map[String, Value]) => evaluate_for(here, node, more, left)
+    let work = own.run
+    let answer = work(given_of(all.values, given, self.source, run_node)) catch e {
+      let said = not e.fields.has("piece") ? e.message : failure(self.source, fault_of(e)).message
+      return refused(piece, "`{own.name}`: {said}")
+    }
+    self.left = left.get()
+    self.stop()?
+    self.measure_parts(answer) catch e {
+      return about(piece, e)
+    }
+    answer.marked(marks)
+  }
+}
+
+// What `given.evaluate` does, with a copy of the evaluator and the work of all of them.
+private fn evaluate_for(from: Evaluator, node: Node, more: Map[String, Value], left: shared.Number) -> Value! {
+  var inner = from
+  inner.left = left.get()
+  for name in more.keys() {
+    inner.allowed.variables[name] = more[name] ?? NOTHING
+  }
+  inner.enter(piece_of(node))?
+  let before = inner.left
+  let got = inner.whole(node)
+  let _ = left.add(inner.left - before)
+  got
+}
+
+// ================================================================ small types
+
+private type Attempt {
+  value: Value
+  error: Error? = none
+
+  fn failed(self) -> Bool {
+    match self.error {
+      some(_) -> true
+      none -> false
+    }
+  }
+}
+
+private type Turns {
+  // Empty for a list: its keys are 0, 1, 2.
+  keys: List[Value]
+  items: List[Value]
+  marks: List[String]
+  known: Bool = true
+
+  fn key(self, i: Int) -> Value {
+    self.keys.len() > 0 ? self.keys[i] : value.Whole(i)
+  }
+}
+
+private type Kept {
+  yes: Bool
+  known: Bool = true
+  marks: List[String] = []
+}
+
+private type Arguments {
+  values: List[Value] = []
+  pieces: List[Int] = []
+  marks: List[String] = []
+
+  // Whether a list with `...` was known.
+  known: Bool = true
+}
+
+private type KeyName {
+  name: String
+  known: Bool = true
+  marks: List[String] = []
+}
+
+type Bare {
+  value: Value
+  marks: List[String] = []
+}
+
+// ================================================================ helpers
+
+// The value without the mark of `sensitive`, and with its others.
+private fn shown(v: Value) -> Value {
+  var others: List[String] = []
+  for mark in v.marks() {
+    if mark != SENSITIVE {
+      others.push(mark)
+    }
+  }
+  v.unmarked().marked(others)
+}
+
+// The same failure, about this piece of the text.
+fn about(piece: Int, e: Error) -> Error {
+  refused(piece, e.message)
+}
+
+// A failure inside of another text: "line 1, column 5: ..."
+private fn placed(text: String, e: Error) -> String {
+  failure(Source("", text), fault_of(e)).message
+}
+
+fn read_template(text: String) -> Node! {
+  var parser = Parser(text, Limits(text.len(), 200, 1))
+  parser.whole_template()
+}
+
+private fn is_there(node: Node?) -> Bool {
+  match node {
+    some(_) -> true
+    none -> false
+  }
+}
+
+private fn texts(names: List[String]) -> List[Value] {
+  var out: List[Value] = []
+  for name in names {
+    out.push(value.Text(name))
+  }
+  out
+}
+
+// "`a`, `b` and `c`"
+fn listed(names: List[String]) -> String {
+  var out = ""
+  for i in 0..names.len() {
+    let joint = i == 0 ? "" : i == names.len() - 1 ? " and " : ", "
+    out = "{out}{joint}`{names[i]}`"
+  }
+  out
+}
+
+private fn arguments_by_name(how: Signature, values: List[Value]) -> Map[String, Value] {
+  var out: Map[String, Value] = {}
+  for i in 0..how.takes.len() {
+    out[how.takes[i].name] = values[i]
+  }
+  match how.rest {
+    some(p) -> out[p.name] = value.Tuple(values.slice(how.takes.len(), values.len()))
+    none -> {}
+  }
+  out
+}
+
+// A value as the key of an object.
+private fn as_key(v: Value, piece: Int) -> KeyName! {
+  match v {
+    Text(s) -> KeyName(s)
+    Marked(inside, marks) -> {
+      var key = as_key(inside, piece)
+      key.marks = marks
+      key
+    }
+    Null(_) -> return refused(piece, "a key can't be null")
+    _ -> {
+      let made = converted(v, value.TextType) catch _ {
+        return refused(piece, "a key is a text, not {v.kind().described()}")
+      }
+      match made {
+        Text(s) -> KeyName(s)
+        _ -> KeyName("", false)
+      }
+    }
+  }
+}
+
+// The value and all its parts without marks, and what marks there were.
+fn without_marks(v: Value) -> Bare {
+  match v {
+    Marked(inside, marks) -> {
+      let bare = without_marks(inside)
+      Bare(bare.value, joined(bare.marks, marks))
+    }
+    Tuple(items) -> {
+      let bare = all_without(items)
+      bare.marks.len() == 0 ? Bare(v) : Bare(value.Tuple(bare.values), bare.marks)
+    }
+    Listed(of, items) -> {
+      let bare = all_without(items)
+      bare.marks.len() == 0 ? Bare(v) : Bare(value.Listed(of, bare.values), bare.marks)
+    }
+    SetOf(of, items) -> {
+      let bare = all_without(items)
+      bare.marks.len() == 0 ? Bare(v) : Bare(value.SetOf(of, bare.values), bare.marks)
+    }
+    Object(fields) -> {
+      let bare = all_without(fields.values)
+      bare.marks.len() == 0 ? Bare(v) : Bare(value.Object(value.Fields(fields.names, bare.values)), bare.marks)
+    }
+    Mapped(of, fields) -> {
+      let bare = all_without(fields.values)
+      bare.marks.len() == 0 ? Bare(v) : Bare(value.Mapped(of, value.Fields(fields.names, bare.values)), bare.marks)
+    }
+    _ -> Bare(v)
+  }
+}
+
+private type BareItems {
+  values: List[Value]
+  marks: List[String]
+}
+
+private fn all_without(items: List[Value]) -> BareItems {
+  var values: List[Value] = []
+  var marks: List[String] = []
+  for item in items {
+    let bare = without_marks(item)
+    values.push(bare.value)
+    marks = joined(marks, bare.marks)
+  }
+  BareItems(values, marks)
+}
+
+/*
+  The type that both sides of a `? :` become, or a failure when there's none. A side that
+  failed could have been anything, and then nothing is converted.
+*/
+private fn one_type(got: Value, other: Attempt, taken: Node, left: Node) -> Type! {
+  let a = got.kind()
+  if other.failed() {
+    return a
+  }
+  let b = other.value.kind()
+  if same_type(a, b) {
+    return a
+  }
+
+  // A null without a type is one of the other side's type.
+  if got.is_null() and a.is_any() {
+    return b
+  }
+  if other.value.is_null() and b.is_any() or a.is_any() or b.is_any() {
+    return a
+  }
+  match unify([a, b]) {
+    some(to) -> to
+    none -> return refused(piece_of(left), "both sides of a `? :` must be of one type, and here are {a.described()} and {b.described()}")
+  }
+}
+
+private fn whole_answer(how: Operator, x: Int, y: Int) -> Value? {
+  match how {
+    Plus -> match numbers.add_whole(x, y) {
+      some(n) -> value.Whole(n)
+      none -> none
+    }
+    Minus -> match y > -9_223_372_036_854_775_807 ? numbers.add_whole(x, -y) : none {
+      some(n) -> value.Whole(n)
+      none -> none
+    }
+    Times -> match numbers.multiply_whole(x, y) {
+      some(n) -> value.Whole(n)
+      none -> none
+    }
+    Equal -> x == y ? YES : NO
+    Different -> x == y ? NO : YES
+    Less -> x < y ? YES : NO
+    LessOrEqual -> x <= y ? YES : NO
+    More -> x > y ? YES : NO
+    MoreOrEqual -> x >= y ? YES : NO
+    _ -> none
+  }
+}
+
+private fn opposite(v: Value) -> Value {
+  match v {
+    Bool(on) -> on ? NO : YES
+    _ -> v
+  }
+}
+
+// `a == b` for values without marks. Unknown when it hangs on something unknown.
+fn compared(a: Value, b: Value) -> Value {
+  compared_with(a, b, b.is_whole())
+}
+
+// The same, for a `b` that is compared with many: whether it's whole is looked up once.
+fn compared_with(a: Value, b: Value, whole: Bool) -> Value {
+  if a.is_null() and b.is_null() {
+    return YES
+  }
+  if whole and a.is_whole() {
+    return equal(a, b) ? YES : NO
+  }
+  if not may_be_same(a.kind(), b.kind()) {
+    return NO
+  }
+
+  // One known part that differs is enough.
+  if a.is_known() and b.is_known() and a.len() == b.len() {
+    let mine = a.items()
+    let others = b.items()
+    for i in 0..mine.len() {
+      match compared(mine[i], others[i]) {
+        Bool(on) -> {
+          if not on {
+            return NO
+          }
+        }
+        _ -> {}
+      }
+    }
+  }
+  value.Unknown(value.BoolType)
+}
+
+// Whether values of these types can be equal: `any` could turn out to be anything.
+private fn has_parts(of: Type) -> Bool {
+  match of {
+    TextType, NumberType, BoolType -> false
+    _ -> true
+  }
+}
+
+private fn may_be_same(a: Type, b: Type) -> Bool {
+  if a.is_any() or b.is_any() or same_type(a, b) {
+    return true
+  }
+  match a {
+    ListType(x) -> match b {
+      ListType(y) -> may_be_same(x, y)
+      _ -> false
+    }
+    SetType(x) -> match b {
+      SetType(y) -> may_be_same(x, y)
+      _ -> false
+    }
+    MapType(x) -> match b {
+      MapType(y) -> may_be_same(x, y)
+      _ -> false
+    }
+    TupleType(x) -> match b {
+      TupleType(y) -> {
+        if x.len() != y.len() {
+          return false
+        }
+        for i in 0..x.len() {
+          if not may_be_same(x[i], y[i]) {
+            return false
+          }
+        }
+        true
+      }
+      _ -> false
+    }
+    ObjectType(x) -> match b {
+      ObjectType(y) -> {
+        if x.len() != y.len() {
+          return false
+        }
+        for i in 0..x.len() {
+          if x[i].name != y[i].name or not may_be_same(x[i].of, y[i].of) {
+            return false
+          }
+        }
+        true
+      }
+      _ -> false
+    }
+    _ -> false
+  }
+}
+
+// The plain digits of one side of a calculation, or "" when it's unknown.
+private fn number_from(v: Value, how: Operator, node: Node) -> String! {
+  let inside = v.unmarked()
+  match inside {
+    Whole(n) -> return "{n}"
+    Number(digits) -> return digits
+    Null(_) -> return refused(piece_of(node), "`{how.text()}` needs a number here, and this is null")
+    _ -> {}
+  }
+  let made = converted(inside, value.NumberType) catch _ {
+    return refused(piece_of(node), "`{how.text()}` needs a number here, and this is {not_a_number(inside)}")
+  }
+  made.digits() ?? ""
+}
+
+private fn not_a_number(v: Value) -> String {
+  match v {
+    Text(_) -> "a string that says none"
+    _ -> v.kind().described()
+  }
+}

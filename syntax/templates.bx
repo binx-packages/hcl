@@ -1,0 +1,623 @@
+/*
+  Texts with values in them: "Hello, $\{name}", `<<END` ... `END`, and `%\{ if }`.
+
+  First the pieces are read one after the other. Then the spaces go that a `~` takes away,
+  and the indentation of a `<<-`. Then the pieces between an `if` and its `endif` become one.
+*/
+
+import syntax.letters.{has_at, name_end}
+import syntax.parser.{Parser, letter_end, refused}
+import syntax.source.{from_of, span, to_of}
+import syntax.tree.{Node}
+import text
+import values.value.{NOTHING, text_of}
+
+// Where a text ends: at its quote, at the word after `<<`, or where the whole text does.
+enum Ending {
+  Quote
+  Word
+  Whole
+}
+
+enum PieceKind {
+  Words
+  Inserted
+  If
+  Else
+  EndIf
+  For
+  EndFor
+}
+
+private type Piece {
+  kind: PieceKind
+  at: Int
+
+  // The words, or the value.
+  text: String = ""
+  node: Node = tree.Literal(0, NOTHING)
+  key: Bool = false
+
+  // Whether a `~` takes the spaces before it, or after it.
+  before: Bool = false
+  after: Bool = false
+}
+
+private type Pieces {
+  all: List[Piece] = []
+
+  // Whether lines are looked at one by one: not in a text in quotes.
+  lines: Bool
+
+  // Puts words after the others.
+  var fn words(self, from: Int, to: Int, parts: List[String], rest: String) {
+    let text = parts.len() == 0 ? rest : parts.join("") + rest
+    if text != "" {
+      self.all.push(Piece(Words, span(from, to), text))
+    }
+  }
+}
+
+extend Parser {
+  // A text in quotes, with nothing in it but itself: a label.
+  var fn plain_text(self, what: String) -> String! {
+    let start = self.at
+    match self.quoted() {
+      ok(node) -> match node {
+        Literal(_, v) -> v.text() ?? ""
+        _ -> return refused(self.since(start), "{what} is a plain text, without `$\{`: a `$` before a `\{` is written `$$`")
+      }
+      err(e) -> return e
+    }
+  }
+
+  // "..."
+  var fn quoted(self) -> Node! {
+    let start = self.at
+    let n = self.text.len()
+
+    // Nearly all are only words.
+    var i = start + 1
+    while i < n {
+      let c = self.text.byte(i)
+      if c == 34 {
+        self.at = i + 1
+        return tree.Literal(self.since(start), text_of(self.text.slice(start + 1, i)))
+      }
+      if c == 92 or c == 36 or c == 37 or c == 10 {
+        break
+      }
+      i++
+    }
+
+    self.at = start + 1
+    let pieces = self.pieces(Quote, "")
+    if self.is_done() {
+      return refused(span(start, start + 1), "this text is never closed: a `\"` is missing")
+    }
+    self.at += 1
+    self.joined(self.since(start), pieces)
+  }
+
+  // `<<END`, or `<<-END`, which takes the indentation away.
+  var fn long_text(self) -> Node! {
+    let start = self.at
+    if self.peek(1) != 60 {
+      return refused(self.here(), "here goes a value, not `<`")
+    }
+    self.at += 2
+    let flush = self.peek(0) == 45
+    if flush {
+      self.at += 1
+    }
+    let end = name_end(self.text, self.at)
+    let word = self.text.slice(self.at, end)
+    if word == "" {
+      return refused(self.since(start), "after `<<` comes a word, as in `<<END`, without quotes or spaces")
+    }
+    self.at = end
+    let head = self.since(start)
+    if not self.line_break() {
+      return refused(self.here(), "a line ends after `<<{word}`: the text starts on the next one")
+    }
+
+    let pieces = self.pieces(Word, word)
+    if not self.closes(word) {
+      return refused(head, "this text is never closed: `{word}` must stand alone on a line after it")
+    }
+    var all = trimmed(pieces)
+    if flush {
+      all = without_indentation(all)
+    }
+    self.built(self.since(start), all)
+  }
+
+  // The whole text as a template: a JSON text, or a file that is one.
+  var fn whole_template(self) -> Node! {
+    let pieces = self.pieces(Whole, "")
+    self.joined(self.since(0), pieces)
+  }
+
+  // Whether this line holds the closing word, and nothing else. Then it goes after it.
+  private var fn closes(self, word: String) -> Bool {
+    var i = self.at
+    let n = self.text.len()
+    while i < n and (self.text.byte(i) == 32 or self.text.byte(i) == 9) {
+      i++
+    }
+    let end = i + word.len()
+    if not has_at(self.text, i, word) {
+      return false
+    }
+    var after = end
+    while after < n and (self.text.byte(after) == 32 or self.text.byte(after) == 9) {
+      after++
+    }
+    let ends_line = after == n or self.text.byte(after) == 10 or self.text.byte(after) == 13 and after + 1 < n and self.text.byte(after + 1) == 10
+    if ends_line {
+      self.at = end
+    }
+    ends_line
+  }
+
+  /*
+    The pieces up to the end, which stays: the quote, or the closing word.
+  */
+  private var fn pieces(self, ending: Ending, word: String) -> Pieces! {
+    var out = Pieces(lines: ending != Quote)
+    let n = self.text.len()
+    let names = self.names.len()
+    var parts: List[String] = []
+    var start = self.at
+    var from = self.at
+    var new_line = ending == Word
+
+    // How many `if`s and `for`s wait for their end.
+    var open = 0
+    while true {
+      if new_line {
+        new_line = false
+        let here = self.at
+        if self.closes(word) {
+          self.at = here
+          break
+        }
+      }
+      if self.at >= n {
+        break
+      }
+
+      let c = self.text.byte(self.at)
+      if c == 34 and ending == Quote {
+        break
+      }
+      if c == 92 and ending == Quote {
+        parts.push(self.text.slice(from, self.at))
+        let made = self.escape()
+        parts.push(made)
+        from = self.at
+      } else if c == 10 {
+        if ending == Quote {
+          return refused(self.here(), "a text in quotes ends on its line: write `\\n` for a line break, or use `<<END` for many lines")
+        }
+        self.at += 1
+        new_line = ending == Word
+      } else if (c == 36 or c == 37) and self.peek(1) == c and self.peek(2) == 123 {
+        // `$$\{` is a `$\{` that means nothing.
+        parts.push(self.text.slice(from, self.at + 1))
+        self.at += 2
+        from = self.at
+        self.at += 1
+      } else if (c == 36 or c == 37) and self.peek(1) == 123 {
+        out.words(start, self.at, parts, self.text.slice(from, self.at))
+        parts = []
+        if c == 36 {
+          let piece = self.inserted()
+          out.all.push(piece)
+        } else {
+          let piece = self.directive()
+          open = opened(open, piece.kind)
+          if self.depth + open > self.limits.depth {
+            return refused(piece.at, "this is nested more than {self.limits.depth} levels deep (the setting `depth`)")
+          }
+          out.all.push(piece)
+        }
+        start = self.at
+        from = self.at
+      } else {
+        self.at += 1
+      }
+    }
+    out.words(start, self.at, parts, self.text.slice(from, self.at))
+    self.names = self.names.slice(0, names)
+    out
+  }
+
+  // What a `\` and the letter after it stand for.
+  private var fn escape(self) -> String! {
+    let start = self.at
+    let c = self.peek(1)
+    self.at += 2
+    match c {
+      110 -> "\n"
+      116 -> "\t"
+      114 -> "\r"
+      34 -> "\""
+      92 -> "\\"
+      117 -> self.letter_of(start, 4)
+      85 -> self.letter_of(start, 8)
+      _ -> {
+        self.at = start
+        let end = start + 1 < self.text.len() ? letter_end(self.text, start + 1) : start + 1
+        return refused(span(start, end), "there's no `{self.text.slice(start, end)}`: a backslash goes before n, t, r, \", \\, u or U, and `\\\\` is a backslash")
+      }
+    }
+  }
+
+  // The letter whose number stands in 4 or 8 digits.
+  private var fn letter_of(self, start: Int, count: Int) -> String! {
+    var number = 0
+    for i in 0..count {
+      let digit = hex_digit(self.peek(i))
+      if digit < 0 {
+        self.at += i
+        return refused(self.since(start), "after `\\{count == 4 ? "u" : "U"}` come {count} digits, 0 to 9 and A to F")
+      }
+      number = number * 16 + digit
+    }
+    self.at += count
+    if number > 0x10FFFF or number >= 0xD800 and number <= 0xDFFF {
+      return refused(self.since(start), "no letter has this number: one above U+FFFF is written with `\\U` and 8 digits")
+    }
+    text.from_code_point(number)
+  }
+
+  // Whether a `~` stands here. Then it goes after it.
+  private var fn tilde(self) -> Bool {
+    let yes = self.peek(0) == 126
+    if yes {
+      self.at += 1
+    }
+    yes
+  }
+
+  // `$\{ value }`
+  private var fn inserted(self) -> Piece! {
+    let start = self.at
+    self.at += 2
+    let before = self.tilde()
+    let loose = self.loose
+    self.loose = true
+    self.space()
+    let node = self.expression()
+    let after = self.ends(start)
+    self.loose = loose
+    Piece(Inserted, self.since(start), "", node, before: before, after: after)
+  }
+
+  // The `}` or `~}` of what started at `start`.
+  private var fn ends(self, start: Int) -> Bool! {
+    let after = self.tilde()
+    if self.is_done() {
+      return refused(span(start, start + 2), "this `{self.text.slice(start, start + 2)}` is never closed: a `}` is missing")
+    }
+    if self.peek(0) != 125 {
+      return refused(self.here(), "here goes the `}` of the `{self.text.slice(start, start + 2)}`, not {self.found()}")
+    }
+    self.at += 1
+    after
+  }
+
+  // `%\{ if when }`, `%\{ else }`, `%\{ endif }`, `%\{ for v in list }` or `%\{ endfor }`
+  private var fn directive(self) -> Piece! {
+    let start = self.at
+    self.at += 2
+    let before = self.tilde()
+    let loose = self.loose
+    self.loose = true
+    self.space()
+    let from = self.at
+    let end = name_end(self.text, from)
+    let word = self.text.slice(from, end)
+    self.at = end
+    let name = self.since(from)
+    self.space()
+
+    var node = tree.Literal(0, NOTHING)
+    var key = false
+    let kind = match word {
+      "if" -> {
+        node = self.expression()
+        If
+      }
+      "else" -> Else
+      "endif" -> EndIf
+      "for" -> {
+        let head = self.for_names()
+        node = head.of
+        key = head.key
+        For
+      }
+      "endfor" -> {
+        if self.names.len() > 1 {
+          self.forget_names()
+        }
+        EndFor
+      }
+      _ -> return refused(name, "after `%\{` comes `if`, `else`, `endif`, `for` or `endfor`: a `%` before a `\{` is written `%%`")
+    }
+    let after = self.ends(start)
+    self.loose = loose
+    Piece(kind, self.since(start), "", node, key, before, after)
+  }
+
+  private var fn joined(self, at: Int, pieces: Pieces) -> Node! {
+    self.built(at, trimmed(pieces))
+  }
+
+  // One node of all the pieces.
+  private var fn built(self, at: Int, pieces: Pieces) -> Node! {
+    let all = pieces.all
+    if all.len() == 0 {
+      return tree.Literal(at, value.Text(""))
+    }
+    if all.len() == 1 {
+      match all[0].kind {
+        Words -> return tree.Literal(at, text_of(all[0].text))
+        Inserted -> return tree.Wrap(at, all[0].node)
+        _ -> {}
+      }
+    }
+
+    var b = Building(all)
+    let parts = b.parts()
+    if b.at < all.len() {
+      return refused(all[b.at].at, "this `{shown(all[b.at].kind)}` has nothing to close: its `{opens(all[b.at].kind)}` is missing")
+    }
+    tree.Template(at, parts)
+  }
+}
+
+private fn opened(open: Int, kind: PieceKind) -> Int {
+  match kind {
+    If, For -> open + 1
+    EndIf, EndFor -> open > 0 ? open - 1 : 0
+    _ -> open
+  }
+}
+
+private fn shown(kind: PieceKind) -> String {
+  match kind {
+    Else -> "else"
+    EndIf -> "endif"
+    _ -> "endfor"
+  }
+}
+
+private fn opens(kind: PieceKind) -> String {
+  kind == EndFor ? "for" : "if"
+}
+
+private fn hex_digit(c: Int) -> Int {
+  if c >= 48 and c <= 57 {
+    return c - 48
+  }
+  let low = c | 32
+  low >= 97 and low <= 102 ? low - 87 : -1
+}
+
+// ================================================================ pieces into one node
+
+private type Building {
+  all: List[Piece]
+  at: Int = 0
+
+  // The parts up to an `else`, an `endif`, an `endfor` or the end.
+  var fn parts(self) -> List[Node]! {
+    var out: List[Node] = []
+    while self.at < self.all.len() {
+      let piece = self.all[self.at]
+      match piece.kind {
+        Words -> {
+          self.at += 1
+          if piece.text != "" {
+            out.push(tree.Literal(piece.at, text_of(piece.text)))
+          }
+        }
+        Inserted -> {
+          self.at += 1
+          out.push(piece.node)
+        }
+        If -> {
+          let made = self.choice(piece)
+          out.push(made)
+        }
+        For -> {
+          let made = self.loop(piece)
+          out.push(made)
+        }
+        _ -> break
+      }
+    }
+    out
+  }
+
+  private fn whole(self, first: Piece, last: Piece) -> Int {
+    span(from_of(first.at), to_of(last.at))
+  }
+
+  private var fn choice(self, first: Piece) -> Node! {
+    self.at += 1
+    let yes = self.parts()
+    var no: List[Node] = []
+    if self.at < self.all.len() and self.all[self.at].kind == Else {
+      self.at += 1
+      no = self.parts()
+    }
+    if self.at >= self.all.len() or self.all[self.at].kind != EndIf {
+      return refused(first.at, "this `if` needs its `%\{ endif }`")
+    }
+    let at = self.whole(first, self.all[self.at])
+    self.at += 1
+    tree.TextIf(at, first.node, tree.Template(at, yes), tree.Template(at, no))
+  }
+
+  private var fn loop(self, first: Piece) -> Node! {
+    self.at += 1
+    let each = self.parts()
+    if self.at >= self.all.len() or self.all[self.at].kind != EndFor {
+      return refused(first.at, "this `for` needs its `%\{ endfor }`")
+    }
+    let at = self.whole(first, self.all[self.at])
+    self.at += 1
+    tree.TextFor(at, first.node, first.key, tree.Template(at, each))
+  }
+}
+
+// ================================================================ spaces
+
+private fn is_space(s: String, i: Int) -> Bool {
+  let c = s.byte(i)
+  c == 32 or c >= 9 and c <= 13
+}
+
+/*
+  Without the spaces beside a `~`. In a text of many lines, that is up to the end of the line
+  and no further: the indentation of the next one stays.
+*/
+private fn trimmed(pieces: Pieces) -> Pieces {
+  var out = pieces
+  let all = pieces.all
+  for i in 0..all.len() {
+    if all[i].kind != Words {
+      continue
+    }
+    var text = all[i].text
+    if i > 0 and all[i - 1].after {
+      text = without_first(text, pieces.lines)
+    }
+    if i + 1 < all.len() and all[i + 1].before {
+      text = without_last(text, pieces.lines)
+    }
+    out.all[i].text = text
+  }
+  out
+}
+
+private fn without_first(s: String, lines: Bool) -> String {
+  let line = lines ? (s.find("\n") ?? s.len() - 1) + 1 : s.len()
+  s.slice(spaces_after(s, line), s.len())
+}
+
+// Where the spaces at the start end, at `most` at the latest.
+private fn spaces_after(s: String, most: Int) -> Int {
+  var i = 0
+  while i < most and text.is_space(text.code_point_at(s, i)) {
+    i = text.next_code_point(s, i)
+  }
+  i
+}
+
+// Where the spaces at the end start, at `least` at the earliest.
+private fn spaces_before(s: String, least: Int) -> Int {
+  var end = s.len()
+  while end > least {
+    var start = end - 1
+    while start > least and s.byte(start) & 192 == 128 {
+      start -= 1
+    }
+    if not text.is_space(text.code_point_at(s, start)) {
+      break
+    }
+    end = start
+  }
+  end
+}
+
+private fn without_last(s: String, lines: Bool) -> String {
+  var from = 0
+  if lines {
+    from = s.len() - 1
+    while from > 0 and s.byte(from - 1) != 10 {
+      from -= 1
+    }
+  }
+  from < 0 ? s : s.slice(0, spaces_before(s, from))
+}
+
+/*
+  A text after `<<-` without the spaces that all of its lines start with. A line of only
+  spaces doesn't count, and stays as it is.
+
+  A line counts when words start it. After a `~}` that took the line break, the next line
+  goes on with the one before: HashiCorp's library sees it like this, and so do files.
+*/
+private fn without_indentation(pieces: Pieces) -> Pieces {
+  let all = pieces.all
+  var least = -1
+  var starts = true
+  for piece in all {
+    if piece.kind == Words {
+      let found = least_indent(piece.text, starts)
+      if found >= 0 and (least < 0 or found < least) {
+        least = found
+      }
+      starts = piece.text.ends_with("\n")
+    } else {
+      if starts {
+        least = 0
+      }
+      starts = false
+    }
+  }
+  if least <= 0 {
+    return pieces
+  }
+
+  var out = pieces
+  starts = true
+  for i in 0..all.len() {
+    if all[i].kind == Words {
+      out.all[i].text = cut_lines(all[i].text, starts, least)
+      starts = all[i].text.ends_with("\n")
+    } else {
+      starts = false
+    }
+  }
+  out
+}
+
+// How many spaces and tabs the line at `from` starts with. -1 for a line of only spaces.
+private fn indent_at(s: String, from: Int) -> Int {
+  var i = from
+  while i < s.len() and is_space(s, i) and s.byte(i) != 10 {
+    i++
+  }
+  i < s.len() and s.byte(i) == 10 ? -1 : i - from
+}
+
+private fn least_indent(s: String, starts: Bool) -> Int {
+  var least = starts ? indent_at(s, 0) : -1
+  for i in 0..s.len() - 1 {
+    if s.byte(i) == 10 {
+      let found = indent_at(s, i + 1)
+      if found >= 0 and (least < 0 or found < least) {
+        least = found
+      }
+    }
+  }
+  least
+}
+
+private fn cut_lines(s: String, starts: Bool, count: Int) -> String {
+  var parts: List[String] = []
+  var from = starts and indent_at(s, 0) >= 0 ? count : 0
+  for i in 0..s.len() - 1 {
+    if s.byte(i) == 10 {
+      parts.push(s.slice(from, i + 1))
+      from = i + 1 + (indent_at(s, i + 1) >= 0 ? count : 0)
+    }
+  }
+  parts.push(s.slice(from, s.len()))
+  parts.join("")
+}

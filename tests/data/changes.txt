@@ -1,0 +1,532 @@
+## set city
+- city  = "Montreal" # the island
++ city  = "Laval" # the island
+
+## set the same
+the same
+
+## set open to a list
+- open = ["mon", "tue"]
++ open = ["wed"]
+
+## set seats to a long text
+- seats = 24
++ seats = <<-EOT
++   a
++    b
++ EOT
+
+## set seats to an object
+- city  = "Montreal" # the island
+- seats = 24
++ city = "Montreal" # the island
++ seats = {
++   inside           = 20
++   "on the terrace" = 4
++ }
+
+## set seats to null
+- seats = 24
++ seats = null
+
+## set notes
+- notes = <<-END
+-   Closed on
+-   Monday
+- END
++ notes = "none"
+
+## set the new tax
++ tax   = 1.5
+
+## set a new long name
+- small = { a = 1, b = [1, 2] }
+- notes = <<-END
+-   Closed on
+-   Monday
+- END
+- none  = []
+- empty = {}
++ small           = { a = 1, b = [1, 2] }
++ notes           = <<-END
++   Closed on
++   Monday
++ END
++ none            = []
++ empty           = {}
++ taxes_of_quebec = 1.5
+
+## set in a block
++   seats  = 5
+
+## set in an empty block
+- cafe "laval" {}
++ cafe "laval" {
++   seats = 5
++ }
+
+## set in a block of one line
+-   address { number = 40 }
++   address {
++     number = 40
++     city   = "Laval"
++   }
+
+## set what a block of one line has
+-   address { number = 40 }
++   address { number = 41 }
+
+## set rule[1].port
+-   port = var.port.http
++   port = 81
+
+## set rule[-1].proto
+-   port = var.port.http
+-   text = "${var.port.http}, ${[for port in var.port : port][0]}"
++   port  = var.port.http
++   text  = "${var.port.http}, ${[for port in var.port : port][0]}"
++   proto = "tcp"
+
+## set in a block that isn't there
++ 
++ cafe "verdun" {
++   seats = 5
++ }
++ 
+
+## set prices.latte
+-   latte     = 5.25 # large
++   latte     = 6 # large
+
+## set prices.tea
++   tea       = 6
+
+## set prices["café au lait"]
+-   latte     = 5.25 # large
+-   croissant = 3.5
++   latte          = 5.25 # large
++   croissant      = 3.5
++   "café au lait" = 6
+
+## set small.c
+- small = { a = 1, b = [1, 2] }
++ small = { a = 1, b = [1, 2], c = { x = 1 } }
+
+## set small.b[0]
+- small = { a = 1, b = [1, 2] }
++ small = { a = 1, b = [7, 2] }
+
+## set small.b[-1]
+- small = { a = 1, b = [1, 2] }
++ small = { a = 1, b = [1, 7] }
+
+## set small.a to a list of objects
+- small = { a = 1, b = [1, 2] }
++ small = { a = [{ x = 1 }, { x = 2 }], b = [1, 2] }
+
+## set days[0] to an object
+-   "sat", # best
++   {
++     x = 1
++   }, # best
+
+## set days[1] to an object
+-   "sun"
++   {
++     x = 1
++   }
+
+## set in a block of one line to an object
+-   address { number = 40 }
++   address { number = { x = 1 } }
+
+## set empty.a
+- empty = {}
++ empty = {
++   a = 7
++ }
+
+## set_value
+- seats = 24
++ seats = [1, 2]
+
+## set_hcl
+- seats = 24
++ seats = var.seats * 2
+
+## set_hcl of two lines
+- city  = "Montreal" # the island
+- seats = 24
++ city = "Montreal" # the island
++ seats = (a ?
++ 1 : 2)
+
+## set_hcl in a list
+-   "sat", # best
++   var.best, # best
+
+## push open
+- open = ["mon", "tue"]
++ open = ["mon", "tue", "wed"]
+
+## push days
+-   "sun"
++   "sun",
++   "fri",
+
+## push an object
+- open = ["mon", "tue"]
++ open = ["mon", "tue", { day = "wed" }]
+
+## push an object in lines
+-   "sun"
++   "sun",
++   {
++     day = "wed"
++   },
+
+## push small.b
+- small = { a = 1, b = [1, 2] }
++ small = { a = 1, b = [1, 2, 3] }
+
+## push none
+- none  = []
++ none  = [3]
+
+## push a new list
++ tags  = ["x"]
+
+## push_hcl
+- open = ["mon", "tue"]
++ open = ["mon", "tue", var.x]
+
+## insert first
+- open = ["mon", "tue"]
++ open = ["sun", "mon", "tue"]
+
+## insert last
+- open = ["mon", "tue"]
++ open = ["mon", "tue", "sun"]
+
+## insert -1
+- open = ["mon", "tue"]
++ open = ["mon", "tue", "sun"]
+
+## insert in lines
++   "x",
+
+## add_block
++ 
++ cafe "mile end" {
++ }
++ 
+
+## add_block_in
++ 
++   hours {
++   }
+
+## add_block_in an empty one
+- cafe "laval" {}
++ cafe "laval" {
++   hours "a" {
++   }
++ }
+
+## add_block_in one of one line
+-   address { number = 40 }
++   address {
++     number = 40
++ 
++     hours "a" {
++     }
++   }
+
+## add_block_with
++ 
++ cafe "verdun" {
++   seats  = 4
++   tables = 2
++ }
++ 
+
+## add_block_with nothing
++ 
++ cafe "verdun" {
++ }
++ 
+
+## append
++ # More.
++ more = 1
++ bar "x" {
++ }
++ 
+
+## set_labels
+- cafe "plateau" {
++ cafe "a" "b c" {
+
+## set_labels to none
+- cafe "plateau" {
++ cafe {
+
+## set_labels of one without
+- rule {
++ rule "http" {
+
+## rename seats
+- city  = "Montreal" # the island
+- seats = 24
++ city   = "Montreal" # the island
++ chairs = 24
+
+## rename a block
+- cafe "laval" {}
++ bar "laval" {}
+
+## rename a key
+-   latte     = 5.25 # large
+-   croissant = 3.5
++   "café au lait" = 5.25 # large
++   croissant      = 3.5
+
+## rename_variable
+-   port = var.port.http
+-   text = "${var.port.http}, ${[for port in var.port : port][0]}"
++   port = local.ports.http
++   text = "${local.ports.http}, ${[for port in local.ports : port][0]}"
+
+## rename_variable that isn't there
+the same
+
+## rewrite
+- seats = 24
++ seats = 12 * 2
+
+## remove city
+- # The cafés.
+- city  = "Montreal" # the island
+
+## remove a block
+- # The first one.
+- cafe "plateau" {
+-   street = "rue Rachel"
+- 
+-   address { number = 40 }
+- }
+- 
+
+## remove the last block
+- /* The second. */
+- rule {
+-   port = var.port.http
+-   text = "${var.port.http}, ${[for port in var.port : port][0]}"
+- }
+
+## remove the only thing of a line
+-   address { number = 40 }
++   address {}
+
+## remove cafe.plateau.street
+-   street = "rue Rachel"
+- 
+
+## remove a block of one line
+- 
+-   address { number = 40 }
+
+## remove open[0]
+- open = ["mon", "tue"]
++ open = ["tue"]
+
+## remove open[1]
+- open = ["mon", "tue"]
++ open = ["mon"]
+
+## remove days[0]
+-   "sat", # best
+
+## remove days[1]
+-   "sun"
+
+## remove small.a
+- small = { a = 1, b = [1, 2] }
++ small = { b = [1, 2] }
+
+## remove small.b
+- small = { a = 1, b = [1, 2] }
++ small = { a = 1 }
+
+## remove prices.latte
+-   latte     = 5.25 # large
+
+## clear a block
+- cafe "plateau" {
+-   street = "rue Rachel"
+- 
+-   address { number = 40 }
+- }
++ cafe "plateau" {}
+
+## clear an object
+error: `prices` is a value, not a block
+
+## clear a list
+error: `days` is a value, not a block
+
+## set_comment
+- seats = 24
++ seats = 24         # all
+
+## set_comment over one
+- city  = "Montreal" # the island
++ city  = "Montreal" # all
+
+## set_comment to nothing
+- city  = "Montreal" # the island
++ city  = "Montreal"
+
+## set_comment of a block
+- cafe "plateau" {
++ cafe "plateau" { # x
+
+## set_comment of an item
+-   "sun"
++   "sun"  # x
+
+## set_comment_above
+- city  = "Montreal" # the island
++ city = "Montreal" # the island
++ # a
++ # b
+
+## set_comment_above a block
+- # The first one.
++ # Closed.
+
+## set_comment_above to nothing
+- # The first one.
+
+## set_comment_above over /* */
+- /* The second. */
++ # Two.
+
+## format
+the same
+
+## with four spaces
+- cafe "laval" {}
++ cafe "laval" {
++     seats = 5
++ }
+
+## nothing there
+error: there's no `nosuch` in this file
+
+## a wrong name
+error: there's no `citty` in this file
+
+## no such block
+error: there's no `cafe.nosuch` in this file
+
+## no such label
+error: there's no `cafe.nosuch` in this file
+
+## a step into a text
+error: `city` has no parts, so `city.x` can't be set
+
+## no such item
+error: there's no `open[7]` in this file
+
+## no such rule
+error: there's no `rule[7]` in this file
+
+## push on a text
+error: `city` isn't a list between `[` and `]`
+
+## insert too far
+- open = ["mon", "tue"]
++ open = ["mon", "tue", "x"]
+
+## insert in what isn't there
+error: there's no `nosuch` in this file
+
+## a bad expression
+error: line 1, column 4: here goes a value, not the end of the text
+
+## two expressions
+error: line 1, column 3: the expression ends here, and `b` follows
+
+## a bad item
+error: line 1, column 2: the expression ends here, and `,` follows
+
+## a bad path
+error: in the path `a..b`, a name is missing
+
+## an open path
+error: in the path `a[`, a `[` has no `]`
+
+## no path
+error: a path is required: which value is it?
+
+## a bad name
+error: `a b` can't be the name of an attribute: a name has letters, digits, `_` and `-`
+
+## a bad kind
+error: `a b` can't be the name of a block: a name has letters, digits, `_` and `-`
+
+## a block in an attribute
+error: `city` is a value, not a block
+
+## a block nowhere
+error: there's no `nosuch` in this file
+
+## append nonsense
+error: this change would break the file: line 40, column 5: here goes a value, not the end of the line
+
+## append what is there
+error: this change would break the file: line 40, column 1: `city` is set already: remove one of the two
+
+## rename to what is there
+error: `seats` is in this file already
+
+## rename to a bad name
+error: `a b` can't be a name: a name has letters, digits, `_` and `-`
+
+## rename an item
+error: an item of a list has no name
+
+## rename_variable to nonsense
+error: `a b` isn't a variable: write names with a `.` between them, like `var.city`
+
+## rewrite to nonsense
+error: this change would break the file: line 2, column 11: a value ends its line, and here follows `b`
+line 3, column 11: a value ends its line, and here follows `b`
+line 5, column 12: a value ends its line, and here follows `b`
+line 6, column 10: a value ends its line, and here follows `b`
+line 7, column 10: a value ends its line, and here follows `b`
+line 8, column 11: a value ends its line, and here follows `b`
+line 9, column 11: a value ends its line, and here follows `b`
+line 10, column 11: a value ends its line, and here follows `b`
+line 11, column 11: a value ends its line, and here follows `b`
+line 15, column 14: a value ends its line, and here follows `b`
+line 17, column 24: a block on one line has one attribute, then `}`: give each part a line of its own
+line 23, column 12: a value ends its line, and here follows `b`
+line 28, column 12: a value ends its line, and here follows `b`
+line 29, column 12: a value ends its line, and here follows `b`
+
+## labels of an attribute
+error: `city` is a value, not a block
+
+## clear a text
+error: `city` is a value, not a block
+
+## a comment of two lines
+error: a comment at the end of a line has one line: use `set_comment_above`
+
+## a comment on nothing
+error: there's no `nosuch` in this file
+
+## a comment above nothing
+error: there's no `nosuch` in this file

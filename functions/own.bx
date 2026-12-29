@@ -1,0 +1,212 @@
+/*
+  What a function takes and gives, and the functions that a program adds.
+*/
+
+import syntax.source.{Source, from_of, to_of}
+import syntax.tree.{Node, piece_of}
+import values.value.{Type, Value}
+
+// One argument. What it gets is made into a value of its type, when it can be.
+type Param {
+  name: String
+  of: Type
+
+  // Whether it takes null. Without this, a null stops the evaluation.
+  nullable: Bool = false
+
+  // Whether it can be left out. What it is then, the function decides.
+  optional: Bool = false
+
+  // Whether it gets the expression as it stands in the file: see `Given.evaluate`.
+  raw: Bool = false
+}
+
+type Signature {
+  takes: List[Param] = []
+
+  // For any number of arguments after the others.
+  rest: Param? = none
+  gives: Type = value.AnyType
+
+  /*
+    Whether it only moves its arguments around, and never looks into their parts. Such a
+    function can be given a list with unknown values in it.
+  */
+  moves: Bool = false
+
+  // How a file calls it: "join(separator, lists...)".
+  fn text(self, name: String) -> String {
+    var parts: List[String] = []
+    for p in self.takes {
+      parts.push(p.optional ? "{p.name}?" : p.name)
+    }
+    match self.rest {
+      some(p) -> parts.push("{p.name}...")
+      none -> {}
+    }
+    "{name}({parts.join(", ")})"
+  }
+
+  // How many arguments it needs at least.
+  fn least(self) -> Int {
+    var count = 0
+    for p in self.takes {
+      if not p.optional {
+        count += 1
+      }
+    }
+    count
+  }
+
+  fn has_rest(self) -> Bool {
+    match self.rest {
+      some(_) -> true
+      none -> false
+    }
+  }
+
+  fn param(self, i: Int) -> Param? {
+    i < self.takes.len() ? self.takes[i] : self.rest
+  }
+}
+
+/*
+  What a function of the program was given. Its types were looked at before, so `text(0)`
+  is a text when the function takes one. An argument that isn't there is null, "" or 0.
+*/
+type Given {
+  private values: List[Value]
+  private nodes: List[Node]
+  private source: Source
+  private run: fn(Node, Map[String, Value]) -> Value!
+
+  fn len(self) -> Int {
+    self.values.len()
+  }
+
+  fn value(self, i: Int) -> Value {
+    i >= 0 and i < self.values.len() ? self.values[i] : value.Null(value.AnyType)
+  }
+
+  fn text(self, i: Int) -> String {
+    self.value(i).text() ?? ""
+  }
+
+  fn bool(self, i: Int) -> Bool {
+    self.value(i).bool() ?? false
+  }
+
+  // A whole number, or 0 for another one.
+  fn int(self, i: Int) -> Int {
+    self.value(i).int() ?? 0
+  }
+
+  fn float(self, i: Int) -> Float {
+    self.value(i).float() ?? 0.0
+  }
+
+  // The exact number, for money.
+  fn decimal(self, i: Int) -> Decimal {
+    self.value(i).decimal() ?? 0
+  }
+
+  fn items(self, i: Int) -> List[Value] {
+    self.value(i).items()
+  }
+
+  // What the expression at `i` gives, for an argument that `takes_expression`.
+  fn evaluate(self, i: Int) -> Value! {
+    self.evaluate_with(i, {})
+  }
+
+  // The same, with more variables than there are around the call.
+  fn evaluate_with(self, i: Int, variables: Map[String, Value]) -> Value! {
+    if i < 0 or i >= self.nodes.len() {
+      return Invalid("this function has no argument {i + 1}")
+    }
+    self.run(self.nodes[i], variables)
+  }
+
+  // How the argument at `i` is written in the file.
+  fn written(self, i: Int) -> String {
+    if i < 0 or i >= self.nodes.len() {
+      return ""
+    }
+    let piece = piece_of(self.nodes[i])
+    self.source.text.slice(from_of(piece), to_of(piece))
+  }
+}
+
+// For the package: `run` answers `evaluate`.
+fn given_of(values: List[Value], nodes: List[Node], text: Source, run: fn(Node, Map[String, Value]) -> Value!) -> Given {
+  Given(values, nodes, text, run)
+}
+
+/*
+  A function of the program:
+
+    hcl.function("taxed", fn(given) => hcl.value_of(given.decimal(0) * 1.14975))
+      .takes("price", hcl.NUMBER)
+      .gives(hcl.NUMBER)
+*/
+type Function {
+  name: String
+  run: fn(Given) -> Value!
+  signature: Signature = Signature()
+
+  // One that a file writes itself, in a block `function`: its `result`.
+  body: Body? = none
+
+  private fn adding(self, param: Param) -> Function {
+    var out = self
+    out.signature.takes.push(param)
+    out
+  }
+
+  // Whether a file wrote it, and not the program.
+  fn is_written(self) -> Bool {
+    match self.body {
+      some(_) -> true
+      none -> false
+    }
+  }
+
+  // The next argument.
+  fn takes(self, name: String, of: Type) -> Function {
+    self.adding(Param(name, of))
+  }
+
+  // The next one, which can be null.
+  fn takes_null(self, name: String, of: Type) -> Function {
+    self.adding(Param(name, of, nullable: true))
+  }
+
+  // One that can be left out, and null.
+  fn optional(self, name: String, of: Type) -> Function {
+    self.adding(Param(name, of, nullable: true, optional: true))
+  }
+
+  // The next one as an expression, not its value: `given.evaluate(0)`.
+  fn takes_expression(self, name: String) -> Function {
+    self.adding(Param(name, value.AnyType, raw: true))
+  }
+
+  // Any number of arguments after the others.
+  fn repeated(self, name: String, of: Type) -> Function {
+    var out = self
+    out.signature.rest = Param(name, of)
+    out
+  }
+
+  // What it gives, for when an argument is unknown. Without this, that could be anything.
+  fn gives(self, of: Type) -> Function {
+    var out = self
+    out.signature.gives = of
+    out
+  }
+}
+
+type Body {
+  source: Source
+  result: Node
+}

@@ -1,0 +1,125 @@
+/*
+  Runs a function of the package. Its arguments have the types that its signature says,
+  none of them is unknown, and they have no marks.
+*/
+
+import functions.asked.{Asked, wrong}
+import functions.builtin.{Builtin}
+import functions.{dates, encoding, formatting, lists, networks, numbers, texts}
+import values.convert.{converted}
+import values.value.{Type, Value}
+
+fn run(name: Builtin, a: Asked) -> Value! {
+  match name {
+    Abs -> numbers.abs(a)
+    Ceil -> numbers.ceil(a)
+    Floor -> numbers.floor(a)
+    Int -> numbers.int(a)
+    Log -> numbers.log(a)
+    Max -> numbers.furthest(a, 1)
+    Min -> numbers.furthest(a, -1)
+    ParseInt -> numbers.parse_int(a)
+    Pow -> numbers.pow(a)
+    Signum -> numbers.signum(a)
+    Sum -> numbers.sum(a)
+
+    Chomp -> texts.chomp(a)
+    EndsWith -> texts.ends_with(a)
+    Format -> formatting.format(a)
+    FormatList -> formatting.format_list(a)
+    Indent -> texts.indent(a)
+    Join -> texts.join(a)
+    Lower -> texts.lower(a)
+    Regex -> texts.regex_first(a)
+    RegexAll -> texts.regex_all(a)
+    RegexReplace -> texts.regex_replace(a)
+    Replace -> texts.replace(a)
+    Split -> texts.split(a)
+    StartsWith -> texts.starts_with(a)
+    StrContains -> texts.str_contains(a)
+    StrLen -> texts.str_len(a)
+    StrRev -> texts.str_rev(a)
+    Substr -> texts.substr(a)
+    Title -> texts.title(a)
+    Trim -> texts.trim(a)
+    TrimPrefix -> texts.trim_prefix(a)
+    TrimSpace -> texts.trim_space(a)
+    TrimSuffix -> texts.trim_suffix(a)
+    Upper -> texts.upper(a)
+
+    AllTrue -> lists.all_true(a)
+    AnyTrue -> lists.any_true(a)
+    ChunkList -> lists.chunk_list(a)
+    Coalesce -> lists.coalesce(a)
+    CoalesceList -> lists.coalesce_list(a)
+    Compact -> lists.compact(a)
+    Concat -> lists.concat(a)
+    Contains -> lists.contains(a)
+    Distinct -> lists.distinct_of(a)
+    Element -> lists.element(a)
+    Flatten -> lists.flatten(a)
+    HasIndex -> lists.has_index(a)
+    Index -> lists.index(a)
+    Keys -> lists.keys(a)
+    Length -> lists.length(a)
+    Lookup -> lists.lookup(a)
+    MatchKeys -> lists.match_keys(a)
+    Merge -> lists.merge(a)
+    One -> lists.one(a)
+    Range -> lists.range(a)
+    Reverse -> lists.reverse(a)
+    SetHasElement -> lists.set_has(a)
+    SetIntersection -> lists.sets_joined(a, lists.Intersection)
+    SetProduct -> lists.set_product(a)
+    SetSubtract -> lists.sets_joined(a, lists.Difference)
+    SetSymmetricDifference -> lists.sets_joined(a, lists.Either)
+    SetUnion -> lists.sets_joined(a, lists.Union)
+    Slice -> lists.slice(a)
+    Sort -> lists.sort(a)
+    Transpose -> lists.transpose(a)
+    Values -> lists.values_of(a)
+    ZipMap -> lists.zip_map(a)
+
+    Base64Decode -> encoding.base64_decode(a)
+    Base64Encode -> encoding.base64_encode(a)
+    Base64Gzip -> encoding.base64_gzip(a)
+    Base64Sha256 -> encoding.base64_sum(a, encoding.Sha256)
+    Base64Sha512 -> encoding.base64_sum(a, encoding.Sha512)
+    CsvDecode -> encoding.csv_decode(a)
+    JsonDecode -> encoding.json_decode(a)
+    JsonEncode -> encoding.json_encode(a)
+    Md5 -> encoding.hex_sum(a, encoding.Md5)
+    Sha1 -> encoding.hex_sum(a, encoding.Sha1)
+    Sha256 -> encoding.hex_sum(a, encoding.Sha256)
+    Sha512 -> encoding.hex_sum(a, encoding.Sha512)
+    UrlDecode -> encoding.url_decode(a)
+    UrlEncode -> encoding.url_encode(a)
+    UuidV5 -> encoding.uuid_v5(a)
+
+    FormatDate -> dates.format_date(a)
+    TimeAdd -> dates.time_add(a)
+    TimeCmp -> dates.time_cmp(a)
+
+    CidrContains -> networks.contains(a)
+    CidrHost -> networks.host(a)
+    CidrNetmask -> networks.netmask(a)
+    CidrSubnet -> networks.subnet(a)
+    CidrSubnets -> networks.subnets(a)
+
+    ToBool -> become(a, value.BoolType)
+    ToList -> become(a, value.ListType(value.AnyType))
+    ToMap -> become(a, value.MapType(value.AnyType))
+    ToNumber -> become(a, value.NumberType)
+    ToSet -> become(a, value.SetType(value.AnyType))
+    ToString -> become(a, value.TextType)
+
+    // The evaluator does these itself: they are about how a value came to be.
+    Can, Convert, IsSensitive, NonSensitive, Sensitive, TemplateString, Try -> a.at(0)
+  }
+}
+
+private fn become(a: Asked, to: Type) -> Value! {
+  converted(a.values[0], to) catch e {
+    return wrong(0, e.message)
+  }
+}

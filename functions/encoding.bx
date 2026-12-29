@@ -1,0 +1,346 @@
+/*
+  Values as other formats write them, and back: JSON, CSV, base64, URLs. And the sums of
+  a text.
+*/
+
+import base64
+import bignum
+import crypto
+import functions.asked.{Asked, wrong}
+import gzip
+import syntax.json_text.{json_value}
+import syntax.source.{from_of, place_of}
+import url
+import values.value.{Gathering, Value, composed, text_of}
+
+// ================================================================ JSON
+
+fn json_encode(a: Asked) -> Value {
+  value.Text(to_json(a.values[0]))
+}
+
+/*
+  A value as JSON, on one line, with the names in alphabetical order. `<`, `>` and `&` are
+  written as `\u003c` and so on, so that the text can stand in a page.
+*/
+fn to_json(v: Value) -> String {
+  var writer = JsonWriter()
+  writer.write(v)
+  writer.parts.join("")
+}
+
+private type JsonWriter {
+  parts: List[String] = []
+
+  var fn write(self, v: Value) {
+    match v {
+      Text(s) -> self.parts.push(quoted(s))
+      Whole(n) -> self.parts.push("{n}")
+      Number(digits) -> self.parts.push(digits)
+      Bool(on) -> self.parts.push(on ? "true" : "false")
+      Marked(inside, _) -> self.write(inside)
+      Listed(_, _), SetOf(_, _), Tuple(_) -> {
+        self.parts.push("[")
+        let items = v.items()
+        for i in 0..items.len() {
+          if i > 0 {
+            self.parts.push(",")
+          }
+          self.write(items[i])
+        }
+        self.parts.push("]")
+      }
+      Object(_), Mapped(_, _) -> {
+        self.parts.push("\{")
+        let names = v.keys()
+        let items = v.items()
+        for i in 0..names.len() {
+          self.parts.push(i > 0 ? "," + quoted(names[i]) : quoted(names[i]))
+          self.parts.push(":")
+          self.write(items[i])
+        }
+        self.parts.push("}")
+      }
+      _ -> self.parts.push("null")
+    }
+  }
+}
+
+fn quoted(s: String) -> String {
+  var plain = true
+  for i in 0..s.len() {
+    let c = s.byte(i)
+    if c < 32 or c == 34 or c == 92 or c == 60 or c == 62 or c == 38 or c == 226 {
+      plain = false
+      break
+    }
+  }
+  if plain {
+    return "\"{s}\""
+  }
+
+  var parts: List[String] = ["\""]
+  var from = 0
+  for i in 0..s.len() {
+    let c = s.byte(i)
+    let written = match c {
+      34 -> "\\\""
+      92 -> "\\\\"
+      10 -> "\\n"
+      13 -> "\\r"
+      9 -> "\\t"
+      8 -> "\\b"
+      12 -> "\\f"
+      60 -> "\\u003c"
+      62 -> "\\u003e"
+      38 -> "\\u0026"
+
+      // U+2028 and U+2029 end a line in JavaScript.
+      226 -> i + 2 < s.len() and s.byte(i + 1) == 128 and s.byte(i + 2) | 1 == 169 ? "\\u202{s.byte(i + 2) - 160}" : ""
+      _ -> c < 32 ? "\\u00{c < 16 ? "0" : "1"}{"0123456789abcdef".slice(c % 16, c % 16 + 1)}" : ""
+    }
+    if written != "" {
+      parts.push(s.slice(from, i))
+      parts.push(written)
+      from = c == 226 ? i + 3 : i + 1
+    }
+  }
+  parts.push(s.slice(from, s.len()))
+  parts.push("\"")
+  parts.join("")
+}
+
+fn json_decode(a: Asked) -> Value! {
+  let s = a.text(0)
+  json_value(s, 200) catch e {
+    let at = (e.fields["piece"] ?? "0").to_int() ?? 0
+    let place = place_of(s, from_of(at))
+    return wrong(0, "this isn't JSON: line {place.line}, column {place.column}: {e.message}")
+  }
+}
+
+// ================================================================ CSV
+
+// Rows with a first line of names, as a list of objects.
+fn csv_decode(a: Asked) -> Value! {
+  let rows = csv_rows(a.text(0))
+  if rows.len() == 0 {
+    return wrong(0, "the first line has the names of the columns, and there's none")
+  }
+  let names = rows[0].cells
+  a.room(names.len() * rows.len())?
+
+  var seen: Map[String, Bool] = {}
+  var types: List[value.Field] = []
+  for name in names {
+    if seen.has(name) {
+      return wrong(0, "the column `{name}` comes twice")
+    }
+    seen[name] = true
+    types.push(value.Field(composed(name), value.TextType))
+  }
+  types.sort_by(fn(f) => f.name)
+
+  var out: List[Value] = []
+  for i in 1..rows.len() {
+    let cells = rows[i].cells
+    if cells.len() != names.len() {
+      return wrong(0, "line {rows[i].line} has {cells.len()} values, and there are {names.len()} columns")
+    }
+    var fields = Gathering()
+    for k in 0..names.len() {
+      fields.add(composed(names[k]), text_of(cells[k]))
+    }
+    out.push(value.Object(fields.done().fields))
+  }
+  value.Listed(value.ObjectType(types), out)
+}
+
+private type Row {
+  line: Int
+  cells: List[String]
+}
+
+// The rows of RFC 4180. Empty lines are left out.
+private fn csv_rows(s: String) -> List[Row]! {
+  var rows: List[Row] = []
+  let n = s.len()
+  var i = 0
+  var line = 1
+  while i < n {
+    if s.byte(i) == 10 {
+      i++
+      line++
+      continue
+    }
+    if s.byte(i) == 13 and i + 1 < n and s.byte(i + 1) == 10 {
+      i += 2
+      line++
+      continue
+    }
+
+    var row = Row(line, [])
+    while true {
+      if i < n and s.byte(i) == 34 {
+        var parts: List[String] = []
+        var from = i + 1
+        i++
+        while true {
+          if i >= n {
+            return wrong(0, "line {line}: a `\"` is never closed")
+          }
+          if s.byte(i) == 34 {
+            if i + 1 < n and s.byte(i + 1) == 34 {
+              parts.push(s.slice(from, i + 1))
+              i += 2
+              from = i
+              continue
+            }
+            break
+          }
+          if s.byte(i) == 10 {
+            line++
+          }
+          i++
+        }
+        parts.push(s.slice(from, i))
+        row.cells.push(parts.join("").replace("\r\n", "\n"))
+        i++
+        if i < n and s.byte(i) != 44 and s.byte(i) != 10 and s.byte(i) != 13 {
+          return wrong(0, "line {line}: after a closing `\"` comes a comma or the end of the line")
+        }
+      } else {
+        let from = i
+        while i < n and s.byte(i) != 44 and s.byte(i) != 10 {
+          if s.byte(i) == 34 {
+            return wrong(0, "line {line}: a `\"` inside of a value needs quotes around all of it, and to be written twice")
+          }
+          i++
+        }
+        let end = i > from and (i == n or s.byte(i) == 10) and s.byte(i - 1) == 13 ? i - 1 : i
+        row.cells.push(s.slice(from, end))
+      }
+
+      if i < n and s.byte(i) == 13 {
+        i++
+      }
+      if i < n and s.byte(i) == 44 {
+        i++
+        continue
+      }
+      break
+    }
+    i++
+    line++
+    rows.push(row)
+  }
+  rows
+}
+
+// ================================================================ base64, URLs, sums
+
+fn base64_encode(a: Asked) -> Value {
+  value.Text(base64.encode(a.text(0).to_bytes()))
+}
+
+fn base64_decode(a: Asked) -> Value! {
+  match base64.decode(a.text(0)) {
+    some(data) -> match data.to_string() {
+      some(s) -> text_of(s)
+      none -> return wrong(0, "what is in this base64 isn't a text")
+    }
+    none -> return wrong(0, "this isn't base64")
+  }
+}
+
+fn base64_gzip(a: Asked) -> Value {
+  value.Text(base64.encode(gzip.compress(a.text(0).to_bytes())))
+}
+
+fn url_encode(a: Asked) -> Value {
+  // A space is a `+`, as in a form.
+  value.Text(url.encode(a.text(0)).replace("%20", "+"))
+}
+
+fn url_decode(a: Asked) -> Value! {
+  let given = a.text(0)
+  for i in 0..given.len() {
+    if given.byte(i) == 37 and not (is_hex(given, i + 1) and is_hex(given, i + 2)) {
+      return wrong(0, "after `%` come two digits, 0 to 9 and A to F")
+    }
+  }
+  text_of(url.decode(given.replace("+", " ")))
+}
+
+private fn is_hex(s: String, at: Int) -> Bool {
+  if at >= s.len() {
+    return false
+  }
+  let c = s.byte(at)
+  c >= 48 and c <= 57 or c >= 65 and c <= 70 or c >= 97 and c <= 102
+}
+
+enum Sum {
+  Md5
+  Sha1
+  Sha256
+  Sha512
+}
+
+fn sum_of(a: Asked, how: Sum) -> Bytes {
+  let data = a.text(0).to_bytes()
+  match how {
+    Md5 -> crypto.md5(data)
+    Sha1 -> crypto.sha1(data)
+    Sha256 -> crypto.sha256(data)
+    Sha512 -> crypto.sha512(data)
+  }
+}
+
+fn hex_sum(a: Asked, how: Sum) -> Value {
+  value.Text(sum_of(a, how).hex())
+}
+
+fn base64_sum(a: Asked, how: Sum) -> Value {
+  value.Text(base64.encode(sum_of(a, how)))
+}
+
+// ================================================================ UUIDs
+
+// The UUID of a name (RFC 4122, version 5): the same name always gives the same one.
+fn uuid_v5(a: Asked) -> Value! {
+  let space = match a.text(0) {
+    "dns" -> "6ba7b8109dad11d180b400c04fd430c8"
+    "url" -> "6ba7b8119dad11d180b400c04fd430c8"
+    "oid" -> "6ba7b8129dad11d180b400c04fd430c8"
+    "x500" -> "6ba7b8149dad11d180b400c04fd430c8"
+    _ -> a.text(0).replace("-", "")
+  }
+  let bytes = match space.len() == 32 ? from_hex(space) : none {
+    some(bytes) -> bytes
+    none -> return wrong(0, "a namespace is `dns`, `url`, `oid`, `x500` or a UUID")
+  }
+  var all = bytes
+  all.append(a.text(1).to_bytes())
+  var out = crypto.sha1(all.to_bytes()).to_list()
+  out[6] = out[6] & 15 | 80
+  out[8] = out[8] & 63 | 128
+  let s = out.to_bytes().hex()
+  value.Text("{s.slice(0, 8)}-{s.slice(8, 12)}-{s.slice(12, 16)}-{s.slice(16, 20)}-{s.slice(20, 32)}")
+}
+
+private fn from_hex(s: String) -> List[Byte]? {
+  var out: List[Byte] = []
+  for i in 0..s.len() {
+    if not is_hex(s, i) {
+      return none
+    }
+  }
+  for i in 0..s.len() / 2 {
+    let n = bignum.parse_base(s.slice(i * 2, i * 2 + 2), 16) catch _ {
+      return none
+    }
+    out.push(n.text().to_int() ?? 0)
+  }
+  out
+}

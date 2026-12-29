@@ -1,0 +1,731 @@
+/*
+  The values of HCL and their types.
+
+  A list, a set and a map hold values of one type. What a file writes in [] and {} are a
+  tuple and an object, whose parts each have a type of their own. Every value can also be
+  unknown: only its type is there, for a program that checks a file before it has the
+  answers.
+*/
+
+import text
+import values.numbers
+
+enum Type {
+  // Anything goes: `any` in a file.
+  AnyType
+  TextType
+  NumberType
+  BoolType
+  ListType(of: Type)
+  SetType(of: Type)
+  MapType(of: Type)
+  TupleType(items: List[Type])
+
+  // The fields by name, in alphabetical order.
+  ObjectType(fields: List[Field])
+
+  // As a file writes it: "list(string)", "object(\{city = string})".
+  fn text(self) -> String {
+    match self {
+      AnyType -> "any"
+      TextType -> "string"
+      NumberType -> "number"
+      BoolType -> "bool"
+      ListType(of) -> "list({of.text()})"
+      SetType(of) -> "set({of.text()})"
+      MapType(of) -> "map({of.text()})"
+      TupleType(items) -> {
+        var out: List[String] = []
+        for item in items {
+          out.push(item.text())
+        }
+        "tuple([{out.join(", ")}])"
+      }
+      ObjectType(fields) -> {
+        var out: List[String] = []
+        for f in fields {
+          out.push("{f.name} = {f.optional ? "optional({f.of.text()})" : f.of.text()}")
+        }
+        "object(\{{out.join(", ")}})"
+      }
+    }
+  }
+
+  // For a message: "a text", "a list of numbers".
+  fn described(self) -> String {
+    match self {
+      AnyType -> "a value"
+      TextType -> "a string"
+      NumberType -> "a number"
+      BoolType -> "true or false"
+      ListType(_) -> "a list"
+      SetType(_) -> "a set"
+      MapType(_) -> "a map"
+      TupleType(_) -> "a list"
+      ObjectType(_) -> "an object"
+    }
+  }
+
+  fn is_any(self) -> Bool {
+    match self {
+      AnyType -> true
+      _ -> false
+    }
+  }
+
+  // Without what is optional: the type of a value, not of what is asked for.
+  fn plain(self) -> Type {
+    match self {
+      ListType(of) -> ListType(of.plain())
+      SetType(of) -> SetType(of.plain())
+      MapType(of) -> MapType(of.plain())
+      TupleType(items) -> {
+        var out: List[Type] = []
+        for item in items {
+          out.push(item.plain())
+        }
+        TupleType(out)
+      }
+      ObjectType(fields) -> {
+        var out: List[Field] = []
+        for f in fields {
+          out.push(Field(f.name, f.of.plain()))
+        }
+        ObjectType(out)
+      }
+      _ -> self
+    }
+  }
+}
+
+type Field {
+  name: String
+  of: Type
+
+  // Whether it may be missing, and what it is then: null when nothing is given.
+  optional: Bool = false
+  default: Value = Null(AnyType)
+}
+
+enum Value {
+  Null(of: Type)
+  Unknown(of: Type)
+  Bool(on: Bool)
+
+  // A number that fits an Int, and any other: see values/numbers.bx.
+  Whole(n: Int)
+  Number(digits: String)
+  Text(text: String)
+
+  // `of` is the type of one item.
+  Listed(of: Type, items: List[Value])
+  SetOf(of: Type, items: List[Value])
+  Mapped(of: Type, fields: Fields)
+  Tuple(items: List[Value])
+  Object(fields: Fields)
+
+  // A value with marks, like "sensitive": what is made from it has them too.
+  Marked(value: Value, marks: List[String])
+
+  // What type it has.
+  fn kind(self) -> Type {
+    match self {
+      Text(_) -> TextType
+      Whole(_), Number(_) -> NumberType
+      Bool(_) -> BoolType
+      Null(of) -> of
+      Unknown(of) -> of
+      Listed(of, _) -> ListType(of)
+      SetOf(of, _) -> SetType(of)
+      Mapped(of, _) -> MapType(of)
+      Tuple(items) -> {
+        var out: List[Type] = []
+        for item in items {
+          out.push(item.kind())
+        }
+        TupleType(out)
+      }
+      Object(fields) -> {
+        var out: List[Field] = []
+        for i in 0..fields.len() {
+          out.push(Field(fields.names[i], fields.values[i].kind()))
+        }
+        ObjectType(out)
+      }
+      Marked(value, _) -> value.kind()
+    }
+  }
+
+  fn is_null(self) -> Bool {
+    match self {
+      Null(_) -> true
+      Marked(value, _) -> value.is_null()
+      _ -> false
+    }
+  }
+
+  // Whether the value itself is known. A list that is may have items that aren't.
+  fn is_known(self) -> Bool {
+    match self {
+      Unknown(_) -> false
+      Marked(value, _) -> value.is_known()
+      _ -> true
+    }
+  }
+
+  // Whether it and all that is in it are known.
+  fn is_whole(self) -> Bool {
+    match self {
+      Unknown(_) -> false
+      Marked(value, _) -> value.is_whole()
+      _ -> {
+        for item in self.items() {
+          if not item.is_whole() {
+            return false
+          }
+        }
+        true
+      }
+    }
+  }
+
+  // The text, or `none` for another value.
+  fn text(self) -> String? {
+    match self {
+      Text(s) -> s
+      Marked(value, _) -> value.text()
+      _ -> none
+    }
+  }
+
+  // The whole number, or `none` for another value and for one that an Int can't hold.
+  fn int(self) -> Int? {
+    match self {
+      Whole(n) -> n
+      Marked(value, _) -> value.int()
+      _ -> none
+    }
+  }
+
+  fn float(self) -> Float? {
+    match self {
+      Whole(n) -> n.to_float()
+      Number(digits) -> digits.to_float()
+      Marked(value, _) -> value.float()
+      _ -> none
+    }
+  }
+
+  // The exact number, for money. `none` when it has more than 38 digits.
+  fn decimal(self) -> Decimal? {
+    match self {
+      Whole(n) -> n.to_decimal()
+      Number(digits) -> digits.to_decimal()
+      Marked(value, _) -> value.decimal()
+      _ -> none
+    }
+  }
+
+  // The number of any size, as a text without an exponent.
+  fn digits(self) -> String? {
+    match self {
+      Whole(n) -> "{n}"
+      Number(digits) -> digits
+      Marked(value, _) -> value.digits()
+      _ -> none
+    }
+  }
+
+  fn bool(self) -> Bool? {
+    match self {
+      Bool(on) -> on
+      Marked(value, _) -> value.bool()
+      _ -> none
+    }
+  }
+
+  // How many items, or fields. 0 for a value that holds none.
+  fn len(self) -> Int {
+    match self {
+      Listed(_, items) -> items.len()
+      SetOf(_, items) -> items.len()
+      Tuple(items) -> items.len()
+      Mapped(_, fields) -> fields.len()
+      Object(fields) -> fields.len()
+      Marked(value, _) -> value.len()
+      _ -> 0
+    }
+  }
+
+  // The items of a list, or the values of an object by the order of their names.
+  fn items(self) -> List[Value] {
+    match self {
+      Listed(_, items) -> items
+      SetOf(_, items) -> items
+      Tuple(items) -> items
+      Mapped(_, fields) -> fields.values
+      Object(fields) -> fields.values
+      Marked(value, _) -> value.items()
+      _ -> []
+    }
+  }
+
+  // The names of an object or a map, in alphabetical order.
+  fn keys(self) -> List[String] {
+    match self {
+      Mapped(_, fields) -> fields.names
+      Object(fields) -> fields.names
+      Marked(value, _) -> value.keys()
+      _ -> []
+    }
+  }
+
+  // The value under a name, or `none`.
+  fn get(self, name: String) -> Value? {
+    match self {
+      Mapped(_, fields) -> fields.get(name)
+      Object(fields) -> fields.get(name)
+      Marked(value, _) -> value.get(name)
+      _ -> none
+    }
+  }
+
+  // The item at a place, or `none`. -1 is the last one.
+  fn at(self, place: Int) -> Value? {
+    if self.keys().len() > 0 {
+      return none
+    }
+    let items = self.items()
+    let i = place < 0 ? items.len() + place : place
+    i >= 0 and i < items.len() ? items[i] : none
+  }
+
+  // The marks it has itself: `["sensitive"]`.
+  fn marks(self) -> List[String] {
+    match self {
+      Marked(_, marks) -> marks
+      _ -> []
+    }
+  }
+
+  // The value with these marks too.
+  fn marked(self, marks: List[String]) -> Value {
+    if marks.len() == 0 {
+      return self
+    }
+    match self {
+      Marked(value, before) -> Marked(value, joined(before, marks))
+      _ -> Marked(self, joined([], marks))
+    }
+  }
+
+  // Without its own marks. Those of its parts stay.
+  fn unmarked(self) -> Value {
+    match self {
+      Marked(value, _) -> value
+      _ -> self
+    }
+  }
+}
+
+/*
+  The names of an object or a map with their values, in alphabetical order.
+*/
+type Fields {
+  names: List[String] = []
+  values: List[Value] = []
+
+  fn len(self) -> Int {
+    self.names.len()
+  }
+
+  // Where a name is, or -1.
+  fn find(self, name: String) -> Int {
+    let at = self.place(name)
+    at < self.names.len() and self.names[at] == name ? at : -1
+  }
+
+  // Where it is, or would go.
+  private fn place(self, name: String) -> Int {
+    var low = 0
+    var high = self.names.len()
+    while low < high {
+      let middle = (low + high) / 2
+      if self.names[middle] < name {
+        low = middle + 1
+      } else {
+        high = middle
+      }
+    }
+    low
+  }
+
+  fn get(self, name: String) -> Value? {
+    let at = self.find(name)
+    at < 0 ? none : self.values[at]
+  }
+
+  fn has(self, name: String) -> Bool {
+    self.find(name) >= 0
+  }
+
+  // Puts a value under a name, over the one that is there.
+  var fn put(self, name: String, value: Value) {
+    let count = self.names.len()
+    if count == 0 or self.names[count - 1] < name {
+      self.names.push(name)
+      self.values.push(value)
+      return
+    }
+    let at = self.place(name)
+    if self.names[at] == name {
+      self.values[at] = value
+    } else {
+      self.names.insert(at, name)
+      self.values.insert(at, value)
+    }
+  }
+}
+
+/*
+  Fields that come in any order. A hundred thousand of them take as long as they should:
+  they're sorted once, at the end.
+*/
+type Gathering {
+  private names: List[String] = []
+  private values: List[Value] = []
+  private sorted: Bool = true
+
+  var fn add(self, name: String, value: Value) {
+    let count = self.names.len()
+    if self.sorted and count > 0 and self.names[count - 1] >= name {
+      self.sorted = false
+    }
+    self.names.push(name)
+    self.values.push(value)
+  }
+
+  fn len(self) -> Int {
+    self.names.len()
+  }
+
+  // The name that came at this turn.
+  fn name(self, i: Int) -> String {
+    self.names[i]
+  }
+
+  // Each name once, with a list of all its values.
+  fn grouped(self) -> Fields {
+    var out = Fields()
+    var lists: List[List[Value]] = []
+    var places: Map[String, Int] = {}
+    var names: List[String] = []
+    for i in 0..self.names.len() {
+      let name = self.names[i]
+      match places[name] {
+        some(at) -> lists[at].push(self.values[i])
+        none -> {
+          places[name] = lists.len()
+          names.push(name)
+          lists.push([self.values[i]])
+        }
+      }
+    }
+    names.sort()
+    for name in names {
+      out.names.push(name)
+      out.values.push(Tuple(lists[places[name] ?? 0]))
+    }
+    out
+  }
+
+  // The fields. When a name came twice, `repeated` is the place of the second one.
+  fn done(self) -> Gathered {
+    if self.sorted {
+      return Gathered(Fields(self.names, self.values))
+    }
+    let all = self.names
+    var order: List[Int] = []
+    for i in 0..all.len() {
+      order.push(i)
+    }
+    order.sort_with(fn(a, b) => all[a] < all[b] or all[a] == all[b] and a < b)
+
+    var out = Fields()
+    var repeated = -1
+    for at in order {
+      let count = out.names.len()
+      if count > 0 and out.names[count - 1] == all[at] {
+        out.values[count - 1] = self.values[at]
+        if repeated < 0 or at < repeated {
+          repeated = at
+        }
+      } else {
+        out.names.push(all[at])
+        out.values.push(self.values[at])
+      }
+    }
+    Gathered(out, repeated)
+  }
+}
+
+type Gathered {
+  fields: Fields
+  repeated: Int = -1
+}
+
+// ================================================================ making values
+
+// A text. Letters with loose accents are put together (Unicode's NFC), as HCL compares them.
+fn text_of(s: String) -> Value {
+  Text(composed(s))
+}
+
+fn composed(s: String) -> String {
+  // Below U+0300 there's nothing to put together, and those start with a byte below 0xCC.
+  for i in 0..s.len() {
+    if s.byte(i) >= 204 {
+      return text.nfc(s)
+    }
+  }
+  s
+}
+
+// The number of a plain text as values/numbers.bx makes it.
+fn number_of(plain: String) -> Value {
+  if plain.len() <= 20 and not plain.contains(".") {
+    match plain.to_int() {
+      some(n) -> return Whole(n)
+      none -> {}
+    }
+  }
+  Number(plain)
+}
+
+// The number that a text says, or `none`.
+fn read_number(s: String) -> Value? {
+  match numbers.read(s) {
+    some(plain) -> number_of(plain)
+    none -> none
+  }
+}
+
+let NOTHING = Null(AnyType)
+
+// ================================================================ types
+
+fn same_type(a: Type, b: Type) -> Bool {
+  match a {
+    AnyType -> b.is_any()
+    TextType -> match b {
+      TextType -> true
+      _ -> false
+    }
+    NumberType -> match b {
+      NumberType -> true
+      _ -> false
+    }
+    BoolType -> match b {
+      BoolType -> true
+      _ -> false
+    }
+    ListType(x) -> match b {
+      ListType(y) -> same_type(x, y)
+      _ -> false
+    }
+    SetType(x) -> match b {
+      SetType(y) -> same_type(x, y)
+      _ -> false
+    }
+    MapType(x) -> match b {
+      MapType(y) -> same_type(x, y)
+      _ -> false
+    }
+    TupleType(x) -> match b {
+      TupleType(y) -> same_types(x, y)
+      _ -> false
+    }
+    ObjectType(x) -> match b {
+      ObjectType(y) -> same_fields(x, y)
+      _ -> false
+    }
+  }
+}
+
+private fn same_types(a: List[Type], b: List[Type]) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..a.len() {
+    if not same_type(a[i], b[i]) {
+      return false
+    }
+  }
+  true
+}
+
+private fn same_fields(a: List[Field], b: List[Field]) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..a.len() {
+    if a[i].name != b[i].name or a[i].optional != b[i].optional or not same_type(a[i].of, b[i].of) {
+      return false
+    }
+  }
+  true
+}
+
+// Both lists of marks as one, each mark once, in alphabetical order.
+fn joined(a: List[String], b: List[String]) -> List[String] {
+  if b.len() == 0 {
+    return a
+  }
+  var out = a
+  for mark in b {
+    if not out.contains(mark) {
+      out.push(mark)
+    }
+  }
+  out.sort()
+  out
+}
+
+// ================================================================ comparing
+
+/*
+  Whether two values are the same: of one type, with the same parts. 1 is 1.0, and "1"
+  isn't 1. Nothing here is unknown.
+*/
+fn equal(a: Value, b: Value) -> Bool {
+  match a {
+    Text(x) -> match b {
+      Text(y) -> x == y
+      _ -> false
+    }
+    Whole(x) -> match b {
+      Whole(y) -> x == y
+      _ -> false
+    }
+    Number(x) -> match b {
+      Number(y) -> x == y
+      _ -> false
+    }
+    Bool(x) -> match b {
+      Bool(y) -> x == y
+      _ -> false
+    }
+    Null(_) -> b.is_null()
+    Listed(x, items) -> match b {
+      Listed(y, others) -> same_type(x, y) and equal_items(items, others)
+      _ -> false
+    }
+    SetOf(x, items) -> match b {
+      SetOf(y, others) -> same_type(x, y) and equal_items(items, others)
+      _ -> false
+    }
+    Tuple(items) -> match b {
+      Tuple(others) -> equal_items(items, others)
+      _ -> false
+    }
+    Mapped(x, fields) -> match b {
+      Mapped(y, others) -> same_type(x, y) and fields.names == others.names and equal_items(fields.values, others.values)
+      _ -> false
+    }
+    Object(fields) -> match b {
+      Object(others) -> fields.names == others.names and equal_items(fields.values, others.values)
+      _ -> false
+    }
+    Unknown(_) -> false
+    Marked(value, _) -> equal(value, b.unmarked())
+  }
+}
+
+private fn equal_items(a: List[Value], b: List[Value]) -> Bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..a.len() {
+    if not equal(a[i], b[i]) {
+      return false
+    }
+  }
+  true
+}
+
+/*
+  An order for the items of a set: false before true, numbers by size, texts by their
+  letters, lists and objects by their parts. Below 0 when `a` comes first.
+*/
+fn order(a: Value, b: Value) -> Int {
+  let left = rank(a)
+  let right = rank(b)
+  if left != right {
+    return left - right
+  }
+  match a {
+    Text(x) -> {
+      let y = b.text() ?? ""
+      x == y ? 0 : x < y ? -1 : 1
+    }
+    Whole(_), Number(_) -> numbers.compare(a.digits() ?? "0", b.digits() ?? "0")
+    Bool(x) -> x == (b.bool() ?? false) ? 0 : x ? 1 : -1
+    Marked(value, _) -> order(value, b)
+    _ -> {
+      let names = order_names(a.keys(), b.keys())
+      names != 0 ? names : order_items(a.items(), b.items())
+    }
+  }
+}
+
+private fn rank(a: Value) -> Int {
+  match a {
+    Bool(_) -> 1
+    Whole(_), Number(_) -> 2
+    Text(_) -> 3
+    Listed(_, _), SetOf(_, _), Tuple(_) -> 4
+    Mapped(_, _), Object(_) -> 5
+    Null(_) -> 6
+    Unknown(_) -> 7
+    Marked(value, _) -> rank(value)
+  }
+}
+
+private fn order_names(a: List[String], b: List[String]) -> Int {
+  for i in 0..a.len() {
+    if i >= b.len() {
+      return 1
+    }
+    if a[i] != b[i] {
+      return a[i] < b[i] ? -1 : 1
+    }
+  }
+  a.len() - b.len()
+}
+
+private fn order_items(a: List[Value], b: List[Value]) -> Int {
+  for i in 0..a.len() {
+    if i >= b.len() {
+      return 1
+    }
+    let turn = order(a[i], b[i])
+    if turn != 0 {
+      return turn
+    }
+  }
+  a.len() - b.len()
+}
+
+// The items of a set: sorted, each one once. Unknown ones all stay.
+fn distinct(items: List[Value]) -> List[Value] {
+  var sorted = items
+  sorted.sort_with(fn(a, b) => order(a, b) < 0)
+  var out: List[Value] = []
+  for item in sorted {
+    let count = out.len()
+    if count == 0 or not item.is_known() or order(out[count - 1], item) != 0 {
+      out.push(item)
+    }
+  }
+  out
+}

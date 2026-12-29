@@ -1,0 +1,38 @@
+/*
+  Writes the answers of now into the files of tests/data, after new cases were added:
+
+    binx run tools/answers.bx
+    binx run tools/answers.bx expressions other.txt    // only this file, of this kind
+
+  Then read what changed with `git diff`: each new answer must be right, not only new.
+*/
+
+import fs
+import os
+import tests.answering
+import tests.changing
+import tests.writing
+
+fn main() -> ! {
+  let args = os.args()
+  if args.len() == 2 {
+    write(args[0], args[1])?
+    return
+  }
+  for f in [
+    ["expressions", "expressions"],
+    ["expressions", "functions"],
+    ["files", "files"],
+    ["json", "json"],
+    ["layout", "layout"],
+    ["fmt", "fmt"],
+  ] {
+    write(f[0], "tests/data/{f[1]}.txt")?
+  }
+  fs.write("tests/data/changes.txt", changing.whole())?
+  fs.write("tests/data/writing.txt", writing.whole())?
+}
+
+private fn write(kind: String, path: String) -> ! {
+  fs.write(path, answering.with_answers(kind, fs.read(path)))?
+}

@@ -1,0 +1,15 @@
+/*
+  Values without variables and functions.
+*/
+
+import evaluating.evaluator.{Evaluator}
+import evaluating.scope.{Scope, allowed}
+import syntax.source.{Source}
+import syntax.tree.{Node}
+import values.value.{Value}
+
+// The value of an expression that uses nothing from outside.
+fn constant(node: Node) -> Value! {
+  var evaluator = Evaluator(allowed(Scope()), Source("", ""), 1_000_000)
+  evaluator.whole(node)
+}
