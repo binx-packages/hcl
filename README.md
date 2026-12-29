@@ -480,6 +480,7 @@ What this package doesn't do, and why:
 - **Values that hold something of the program** (`cty.Capsule`), and `ext/transform` for bodies. A `Function` can keep what it needs, and `rewrite` changes a file.
 - **Functions that need more than their arguments**: `file`, `templatefile`, `timestamp`, `uuid`, `bcrypt`. The package has no permission for files, the clock or chance. Add yours with `hcl.function`. `yamldecode` and `yamlencode` aren't here either, so that the package doesn't bring a YAML reader to everyone.
 - **Dates** in `timeadd` and `formatdate` go from 1678 to 2261, as BinX's own.
+- **One layout differs from `terraform fmt`**: `"${city # why\n}"`, a comment inside of `${}`. Here the value gets brackets and the comment stays in them; there the comment goes behind the value.
 - **`open` is for the native syntax only.** JSON has no comments to keep.
 - **Each change reads the file again.** A hundred changes to a file of 180 KB take about a second. Put what belongs together in one `add_block_with` or `set`.
 - **A type that holds itself** (blocks in blocks of their own kind) goes 200 levels deep. A mistake deep in one can come without its exact place.
