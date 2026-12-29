@@ -45,6 +45,8 @@ fn test_attributes() {
   assert_eq(read("city = 5\nseats = null\nnote = \"x\"\n", shape), "\{\"city\":\"5\",\"land\":\"Canada\",\"note\":\"x\",\"seats\":20}")
   assert_eq(shape.type().text(), "object(\{city = string, land = string, note = string, seats = number})")
   assert_eq(read("", shape), "line 1, column 1: the attribute `city` is required, and it isn't here")
+  let ports = hcl.shape().required("ports", hcl.ListType(hcl.NUMBER))
+  assert_eq(read("ports = [1, 2, \"x\"]\n", ports), "line 1, column 9: `ports[2]`: a number is required")
   assert_eq(read("city = []\nseats = \"many\"\n", shape), "line 1, column 8: `city`: a string is required\nline 2, column 9: `seats`: a number is required")
 }
 

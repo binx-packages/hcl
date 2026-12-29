@@ -491,7 +491,7 @@ What this package doesn't do, and why:
 
 `./test.sh` runs the tests and requires every line of the package to run.
 
-- **2,038 cases** with their answers, one file for each subject: `tests/data`. `interop/run.sh` asks HashiCorp's library the same, and `interop/run.sh 7 4000` asks it 4,000 more of each kind, made by chance.
+- **2,040 cases** with their answers, one file for each subject: `tests/data`. `interop/run.sh` asks HashiCorp's library the same, and `interop/run.sh 7 4000` asks it 4,000 more of each kind, made by chance.
 - **Files that want harm**, in processes with 512 MB: a megabyte of each sign, names by the thousand, loops in loops, every function with values that go wrong (over 40,000 calls).
 - **This README's examples.**
 

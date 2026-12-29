@@ -154,6 +154,9 @@ fn test_work_has_a_limit() {
     "setproduct({r}, {r}, {r})",
     "setproduct({r}, {r}, {r}, {r}, {r}, {r}, {r}, {r}, {r})",
 
+    // Many pairs with the same two long lists in them, to put in order.
+    "setproduct([range(30000), range(30000)], toset(range(30000)))",
+
     // Texts that grow.
     "join(join(\",\", {r}), {r})",
     "replace(replace(join(\"a\", {r}), \"a\", join(\"a\", {r})), \"a\", join(\"a\", {r}))",

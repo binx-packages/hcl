@@ -299,6 +299,8 @@ setproduct(set, set) ⇒ set(tuple([string,string]))[["a","a"],["a","b"],["b","a
 setproduct(["a"], []) ⇒ list(tuple([string,any]))[]
 setproduct(["a"]) ⇒ error: line 1, column 1: `setproduct`: it needs two lists or more
 setproduct(list, set) ⇒ set(tuple([string,string]))[["a","a"],["a","b"],["b","a"],["b","b"]]
+setproduct(["b", "a", "b"], toset([2, 1])) ⇒ set(tuple([string,number]))[["a",1],["a",2],["b",1],["b",2]]
+setproduct(toset([[2], [1]]), [true, false, true]) ⇒ set(tuple([tuple([number]),bool]))[[[1],false],[[1],true],[[2],false],[[2],true]]
 setproduct(["a", 1], ["b"]) ⇒ list(tuple([string,string]))[["a","b"],["1","b"]]
 slice(["a", "b", "c", "d"], 1, 3) ⇒ ["b","c"]
 slice(["a", "b"], 0, 0) ⇒ []

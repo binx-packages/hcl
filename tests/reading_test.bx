@@ -505,6 +505,12 @@ fn test_mistakes_are_said_all_at_once() -> ! {
   assert_eq(e.fields["line_3"], "4")
 }
 
+// A mistake between brackets leaves them open: the next line starts at the first level again.
+fn test_mistakes_in_brackets_do_not_add_up() {
+  let said = message(hcl.parse_with("a = [[[[ = ]]]]\n".repeat(20), hcl.Reading(depth: 10)))
+  assert(not said.contains("nested"), said)
+}
+
 fn test_a_mistake_with_its_line() {
   let text = "a = 1\n\tb = cit + 1\nc = \n"
   let e = match hcl.parse(text) {

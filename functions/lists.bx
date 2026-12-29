@@ -621,6 +621,16 @@ fn set_product(a: Asked) -> Value! {
     sets = sets or is_set(a.values[i])
   }
 
+  // With each list in order and without doubles, the answer is so too. To sort the answer
+  // would compare the same long items over and over.
+  if sets {
+    count = 1
+    for i in 0..lists.len() {
+      lists[i] = distinct(lists[i])
+      count *= lists[i].len()
+    }
+  }
+
   var out: List[Value] = []
   for turn in 0..count {
     var row: List[Value] = []
@@ -634,5 +644,5 @@ fn set_product(a: Asked) -> Value! {
     out.push(value.Tuple(row))
   }
   let of = value.TupleType(types)
-  sets ? value.SetOf(of, distinct(out)) : value.Listed(of, out)
+  sets ? value.SetOf(of, out) : value.Listed(of, out)
 }
