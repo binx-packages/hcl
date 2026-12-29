@@ -483,7 +483,7 @@ What this package doesn't do, and why:
 - **One layout differs from `terraform fmt`**: `"${city # why\n}"`, a comment inside of `${}`. Here the value gets brackets and the comment stays in them; there the comment goes behind the value.
 - **`open` is for the native syntax only.** JSON has no comments to keep.
 - **Each change reads the file again.** A hundred changes to a file of 180 KB take about a second. Put what belongs together in one `add_block_with` or `set`.
-- **A type that holds itself** (blocks in blocks of their own kind) goes 200 levels deep. A mistake deep in one can come without its exact place.
+- **A type that holds itself** (blocks in blocks of their own kind) goes 200 levels deep.
 - **`Bytes`, and enums with fields, in your types.** BinX's `json` fills the types, and it doesn't read these.
 - **Comments as part of the tree.** `at(path)` gives the one above and the one behind. Others stay in the file, and can't be asked for.
 - **A file is read whole**, not piece by piece, as in Go and Rust.

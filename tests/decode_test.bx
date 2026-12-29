@@ -381,7 +381,7 @@ fn test_blocks_in_blocks() -> ! {
   assert_eq(tree.branch[0].branch[0].name, "b")
   assert_eq((tree.room["x"] ?? Hall()).size, 1)
   let wrong: Tree! = hcl.decode("branch \"a\" \{\n branch \"b\" \{\n  size = \"many\"\n }\n}\n")
-  assert_eq(message(wrong), "line 1, column 1: something in here doesn't fit its type, and what it is can't be said: look for a number that is too large, and at blocks in blocks of their own kind")
+  assert_eq(message(wrong), "line 3, column 10: `size` must be a whole number, and this is the string \"many\"")
   let short: Chain! = fill.fill_within(hcl.parse(nested(5)), hcl.scope(), hcl.Filling(), 2)
   assert_eq(message(short), "this body doesn't fit the type, even with 2 changes")
 }
@@ -411,5 +411,5 @@ fn test_numbers_that_do_not_fit() {
   }
   assert_eq(sizes("whole = 99999999999999999999\n"), "line 1, column 9: `whole` is too big, and this is 99999999999999999999")
   assert_eq(sizes("list = [1e300]\n"), "line 1, column 9: `list[0]` is too big, and this is a number with 301 digits")
-  assert_eq(sizes("exact = 1e300\n"), "line 1, column 1: something in here doesn't fit its type, and what it is can't be said: look for a number that is too large, and at blocks in blocks of their own kind")
+  assert_eq(sizes("exact = 1e300\n"), "line 1, column 9: `exact` has more digits than fit (38), and this is a number with 301 digits")
 }
