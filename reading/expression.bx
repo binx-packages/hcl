@@ -5,7 +5,7 @@
 import evaluating.evaluator
 import evaluating.scope.{Scope, allowed}
 import syntax.parser.{Limits, Parser, fault_of}
-import syntax.source.{Fault, Source, failure, from_of, place_of, to_of}
+import syntax.source.{Fault, Source, failure, from_of, place_of, to_of, whole_text}
 import syntax.tree.{Node, Operator, parts_of, piece_of}
 import types.constraint.{type_of}
 import values.value.{Type, Value}
@@ -430,6 +430,7 @@ private fn node_from(from: Source, limits: Limits, read: fn(Parser) -> Node!) ->
   if from.text.len() > limits.size {
     return failure(from, Fault(0, "this text has {from.text.len()} bytes, more than {limits.size} (the setting `size`)"))
   }
+  whole_text(from)?
   read(Parser(from.text, limits)) catch e {
     return failure(from, fault_of(e))
   }

@@ -35,7 +35,7 @@ import functions.{encoding}
 import json
 import syntax.json_text.{JsonReader, json_value}
 import syntax.parser.{Limits}
-import syntax.source.{Fault, Source, failure, picture_of}
+import syntax.source.{Fault, Source, failure, picture_of, whole_text}
 import values.convert.{converted}
 import writing.{json_file}
 
@@ -96,6 +96,7 @@ fn parse_with(text: String, how: Reading) -> Body! {
     return failure(from, Fault(0, "this text has {text.len()} bytes, more than {how.size} (the setting `size`)"))
   }
   if how.syntax == "json" {
+    whole_text(from)?
     var reader = JsonReader(text, how.depth)
     let node = reader.whole() catch e {
       return failure(from, parser.fault_of(e))

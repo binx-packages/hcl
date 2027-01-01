@@ -3,6 +3,7 @@
   much memory.
 */
 
+import http
 import answering
 import functions.builtin
 import hcl
@@ -275,4 +276,27 @@ fn test_the_size_and_the_depth_can_change() {
   assert_eq(said(hcl.parse_expression_with("[[[[1]]]]", small)), "line 1, column 4: this is nested more than 3 levels deep (the setting `depth`)")
   assert_eq(said(hcl.parse_template_with("Hello Montreal", small)), "line 1, column 1: this text has 14 bytes, more than 10 (the setting `size`)")
   assert_eq(said(hcl.parse_template_with("Hello", small)), "")
+}
+
+// A visitor's body may hold bytes that aren't text. None stops the program.
+fn test_a_body_that_is_not_text() {
+  for broken in [[195], [128], [255], [0xC3, 0x28]] {
+    let bad = http.bytes(Bytes.from_list(broken) ?? "".to_bytes(), "").body
+    for text in ["a = " + bad, "a = \"" + bad + "\"", bad, "a " + bad] {
+      assert(not hcl.valid(text))
+      for got in [hcl.to_json(text), hcl.format(text), hcl.render(text, hcl.scope())] {
+        match got {
+          ok(_) -> panic("read")
+          err(e) -> {
+            assert(e.message.contains("isn't UTF-8"), e.message)
+            let _ = hcl.explain(text, e)
+          }
+        }
+      }
+      match hcl.parse_with(text, hcl.Reading(syntax: "json")) {
+        ok(_) -> panic("read")
+        err(e) -> assert(e.message.contains("isn't UTF-8"), e.message)
+      }
+    }
+  }
 }

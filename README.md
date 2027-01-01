@@ -420,6 +420,8 @@ A file can't stop the program, and can't take the memory or the processor:
 
 Work is counted *before* it's done. `range(1e18)`, four loops in each other over a thousand numbers, or a text that doubles forty times is refused at once, or after the steps it may take. `try` and `can` can't hide it.
 
+The body of a web request may hold bytes that aren't UTF-8: reading it fails with `Invalid`, as any other mistake in a file.
+
 `parse_with`, `open_with`, `parse_expression_with` and `parse_template_with` take a `Reading`.
 
 ## Compared with Go and Rust

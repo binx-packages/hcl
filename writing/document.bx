@@ -10,7 +10,7 @@ import reading.body.{Block, Body}
 import reading.expression.{Expression, Span, expression_of, span_of}
 import syntax.letters.{is_name}
 import syntax.parser.{Limits, Parser, fault_of}
-import syntax.source.{Report, Source, failure, from_of, span, to_of}
+import syntax.source.{Report, Source, failure, from_of, span, to_of, whole_text}
 import syntax.tree.{Node, parts_of, piece_of}
 import values.value.{Value}
 import writing.layout.{Layout, laid_out, laid_out_piece}
@@ -19,6 +19,7 @@ import writing.write.{Room, Writing, key_text, node_from, node_of_json, quoted_t
 
 // Reads a native text, for this and for the door.
 fn read(from: Source, limits: Limits) -> tree.Body! {
+  whole_text(from)?
   var parser = Parser(from.text, limits)
   if from.text.starts_with("\u{FEFF}") {
     parser.at = 3

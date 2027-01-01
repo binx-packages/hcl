@@ -140,8 +140,17 @@ fn failure(source: Source, fault: Fault) -> Error {
   report.failure()
 }
 
+// What a visitor's body holds may not be text, and cutting it would stop the program.
+fn whole_text(source: Source) -> ! {
+  match source.text.to_bytes().to_string() {
+    some(_) -> {}
+    none -> return failure(Source(source.name, ""), Fault(0, "this text isn't UTF-8"))
+  }
+}
+
 // A failure with the lines it's about: see `explain` in hcl.bx.
-fn picture_of(s: String, e: Error) -> String {
+fn picture_of(given: String, e: Error) -> String {
+  let s = given.to_bytes().to_string_lossy()
   let count = (e.fields["count"] ?? "0").to_int() ?? 0
   let messages = e.message.split("\n")
   let lines = s.split("\n")
